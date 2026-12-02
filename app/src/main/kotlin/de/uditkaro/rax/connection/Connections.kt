@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -207,9 +208,9 @@ class Connections(
             val viaNode = host.tailnet && !viaApp
             val plain = if (viaNode) tailnetHttp else http
             val existing = old[host.id]
-            // An SSH host's link reads the sign-in method when it is made.
+            // An SSH host's link reads the sign-in methods and the jump host when it is made.
             if (existing != null && existing.endpoint == endpoint &&
-                (existing.ssh?.let { it.viaTailnet == viaNode && existing.host.sshSignIn == host.sshSignIn } ?: (existing.client === plain))
+                (existing.ssh?.let { it.viaTailnet == viaNode && sameSsh(existing.host, host) } ?: (existing.client === plain))
             ) {
                 next[host.id] = LiveHost(host, endpoint, existing.rex, existing.client, existing.scope, existing.ssh)
                 continue
@@ -241,26 +242,51 @@ class Connections(
         live.ssh?.let { scope.launch { delay(SSH_CLOSE_DELAY_MS); it.close() } }
     }
 
-    private fun sshLink(host: Host, target: RexEndpoint.SshTarget, viaNode: Boolean) = SshLink(
-        target = target,
-        viaTailnet = viaNode,
-        resolve = dns::lookup,
-        login = {
-            runBlocking {
-                val auth = when (host.sshSignIn) {
-                    SshSignIn.PhoneKey -> SshAuth.PhoneKey(phoneKey.publicKey(), phoneKey::sign)
-                    SshSignIn.OwnKey -> sshStore.secrets(host.id).let { s ->
-                        SshAuth.PrivateKey(s.privateKey ?: throw SshFailure(SshFailure.Reason.SignIn, "no saved key"), s.passphrase.orEmpty())
-                    }
-                    SshSignIn.Password -> SshAuth.Password(
-                        sshStore.secrets(host.id).password ?: throw SshFailure(SshFailure.Reason.SignIn, "no saved password"),
-                    )
-                }
-                SshLogin(target.user, auth, sshStore.hostKey(host.id), target.socket)
-            }
-        },
-        onHostKey = { key -> scope.launch { sshStore.saveHostKey(host.id, key) } },
-    )
+    private fun sameSsh(a: Host, b: Host) = a.sshSignIn == b.sshSignIn && a.sshJump == b.sshJump && a.sshJumpSignIn == b.sshJumpSignIn
+
+    private fun sshLink(host: Host, target: RexEndpoint.SshTarget, viaNode: Boolean): SshLink {
+        val jumpTarget = host.sshJump?.let(RexEndpoint::parseSshTarget)
+        return SshLink(
+            target = target,
+            viaTailnet = viaNode,
+            resolve = dns::lookup,
+            login = {
+                runBlocking { SshLogin(target.user, sshAuth(host.sshSignIn, host.id, jump = false), sshStore.hostKey(host.id), target.socket) }
+            },
+            onHostKey = { key -> scope.launch { if (stillAt(host) { it.address }) sshStore.saveHostKey(host.id, key) } },
+            jump = jumpTarget?.let { j ->
+                SshLink.Jump(
+                    target = j,
+                    login = {
+                        runBlocking {
+                            // Signing in the same way as to the computer uses the computer's secrets.
+                            val auth = host.sshJumpSignIn?.let { sshAuth(it, host.jumpId, jump = true) } ?: sshAuth(host.sshSignIn, host.id, jump = true)
+                            SshLogin(j.user, auth, sshStore.hostKey(host.jumpId), null)
+                        }
+                    },
+                    onHostKey = { key -> scope.launch { if (stillAt(host) { it.sshJump }) sshStore.saveHostKey(host.jumpId, key) } },
+                )
+            },
+        )
+    }
+
+    /**
+     * Whether [host] is still saved with the same [address]. A link that was signing in when the user
+     * moved the host to another computer must not keep the old computer's host key for the new one.
+     */
+    private suspend fun stillAt(host: Host, address: (Host) -> String?) =
+        hostStore.hosts.first().any { it.id == host.id && address(it) == address(host) }
+
+    /** How to sign in with [signIn], with the secrets kept under [id]. */
+    private suspend fun sshAuth(signIn: SshSignIn, id: String, jump: Boolean): SshAuth = when (signIn) {
+        SshSignIn.PhoneKey -> SshAuth.PhoneKey(phoneKey.publicKey(), phoneKey::sign)
+        SshSignIn.OwnKey -> sshStore.secrets(id).let { s ->
+            SshAuth.PrivateKey(s.privateKey ?: throw SshFailure(SshFailure.Reason.SignIn, "no saved key", jump = jump), s.passphrase.orEmpty())
+        }
+        SshSignIn.Password -> SshAuth.Password(
+            sshStore.secrets(id).password ?: throw SshFailure(SshFailure.Reason.SignIn, "no saved password", jump = jump),
+        )
+    }
 
     private companion object {
         const val BACKGROUND_GRACE_MS = 30_000L

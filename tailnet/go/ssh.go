@@ -13,9 +13,11 @@ import (
 	"math/big"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -50,13 +52,28 @@ type SSHSigner interface {
 }
 
 // Error messages start with one of these, errTimeout or errUnreachable, so
-// Kotlin can tell the user why.
+// Kotlin can tell the user why. An error about the jump host starts with
+// sshErrJump before that word.
 const (
 	sshErrAuth    = "auth: "
 	sshErrHostKey = "hostkey: "
 	sshErrNoRex   = "norex: "
 	sshErrRex     = "rex: "
 	sshErrSSH     = "ssh: "
+	// sshErrRefused: nothing listens on the port.
+	sshErrRefused = "refused: "
+	// sshErrMethod: the server does not allow the way Rax signs in. The rest
+	// lists the methods it allows, separated by commas.
+	sshErrMethod = "method: "
+	// sshErrInteractive: the server asks for more than the password or the
+	// key, such as a one-time code.
+	sshErrInteractive = "interactive: "
+	// sshErrForward: the jump host could not connect to the computer. The rest
+	// is the jump host's reason.
+	sshErrForward = "forward: "
+	// sshErrBlocked: the jump host does not allow connections through it.
+	sshErrBlocked = "blocked: "
+	sshErrJump    = "jump: "
 )
 
 const (
@@ -97,6 +114,9 @@ type SSHConn struct {
 	client  *ssh.Client
 	hostKey string
 	socket  string
+	// jump is the connection to the jump host that client goes through, or nil.
+	jump        *ssh.Client
+	jumpHostKey string
 
 	mu sync.Mutex
 	// streams counts open streams to Rex. With none, idle closes the
@@ -122,17 +142,66 @@ func (h *DialHandle) ConnectSSH(addrs string, port int32, viaTailnet bool, timeo
 	if err != nil {
 		return nil, err
 	}
+	c, err := signIn(ctx, raw, login, signer)
+	if err != nil {
+		return nil, err
+	}
+	return c.start(ctx, login)
+}
+
+// ConnectSSHJump signs in to the jump host on jumpPort of jumpAddrs, which
+// are given as for ConnectSSH, and through it to host on port, as ssh -J
+// does. The jump host looks host up, so it can be a name only the jump host
+// knows. signer signs for both logins that use the phone's key.
+func (h *DialHandle) ConnectSSHJump(jumpAddrs string, jumpPort int32, jump *SSHLogin, host string, port int32, viaTailnet bool, timeoutMillis int32, login *SSHLogin, signer SSHSigner) (*SSHConn, error) {
+	ctx, cancel := h.withTimeout(timeoutMillis)
+	defer cancel()
+	raw, err := sshDial(ctx, jumpAddrs, jumpPort, viaTailnet)
+	if err != nil {
+		return nil, jumpError(err)
+	}
+	j, err := signIn(ctx, raw, jump, signer)
+	if err != nil {
+		return nil, jumpError(err)
+	}
+	conn, err := j.client.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(int(port))))
+	if err != nil {
+		j.client.Close()
+		return nil, forwardError(ctx, err)
+	}
+	// conn is a channel on the jump host's connection, which takes no
+	// deadline and does not wake a pending read when closed, so a jump host
+	// that goes quiet would hold the sign-in past the timeout. Closing the
+	// whole connection when the timeout or a cancel comes ends it.
+	stopJump := context.AfterFunc(ctx, func() { j.client.Close() })
+	c, err := signIn(ctx, conn, login, signer)
+	if err != nil {
+		stopJump()
+		j.client.Close()
+		return nil, err
+	}
+	c.jump = j.client
+	c.jumpHostKey = j.hostKey
+	c, err = c.start(ctx, login)
+	stopJump()
+	return c, err
+}
+
+func signIn(ctx context.Context, raw net.Conn, login *SSHLogin, signer SSHSigner) (*SSHConn, error) {
 	auth, err := sshAuth(login, signer)
 	if err != nil {
 		raw.Close()
 		return nil, err
 	}
-	c, err := sshHandshake(ctx, raw, login, auth)
-	if err != nil {
-		return nil, err
-	}
+	return sshHandshake(ctx, raw, login, auth)
+}
+
+// start finds Rex's socket unless login names it, and starts the keepalive
+// and the idle timer.
+func (c *SSHConn) start(ctx context.Context, login *SSHLogin) (*SSHConn, error) {
 	c.socket = login.Socket
 	if c.socket == "" {
+		var err error
 		if c.socket, err = c.findSocket(ctx); err != nil {
 			c.Close()
 			return nil, err
@@ -143,6 +212,23 @@ func (h *DialHandle) ConnectSSH(addrs string, port int32, viaTailnet bool, timeo
 	c.startIdle()
 	c.mu.Unlock()
 	return c, nil
+}
+
+// jumpError marks err as one about the jump host.
+func jumpError(err error) error { return errors.New(sshErrJump + err.Error()) }
+
+// forwardError says why the jump host did not connect to the computer.
+func forwardError(ctx context.Context, err error) error {
+	var open *ssh.OpenChannelError
+	switch {
+	case errors.As(err, &open) && open.Reason == ssh.Prohibited:
+		return errors.New(sshErrBlocked + open.Message)
+	case errors.As(err, &open):
+		return errors.New(sshErrForward + open.Message)
+	case ctx.Err() != nil || isTimeout(err):
+		return errors.New(errTimeout + err.Error())
+	}
+	return errors.New(sshErrSSH + err.Error())
 }
 
 func sshAuth(login *SSHLogin, signer SSHSigner) ([]ssh.AuthMethod, error) {
@@ -176,18 +262,31 @@ func sshAuth(login *SSHLogin, signer SSHSigner) ([]ssh.AuthMethod, error) {
 	return nil, errors.New(sshErrAuth + "no way to sign in")
 }
 
+// errAsksMore is a keyboard-interactive question that is not the password.
+var errAsksMore = errors.New("the server asks for more than the password")
+
 // passwordAnswers answers a keyboard-interactive round that asks only for
 // hidden input, such as "Password:", with the password. An empty round, which
-// some servers send before the real one, gets no answers.
+// some servers send before the real one, gets no answers. A second hidden
+// question in the same round, or a question shown as typed, is not the
+// password, such as a one-time code.
 func passwordAnswers(password string, questions []string, echos []bool) ([]string, error) {
 	answers := make([]string, len(questions))
-	for i := range questions {
-		if echos[i] {
-			return nil, fmt.Errorf("the server asked %q, and Rax can answer only a password", questions[i])
+	for i, q := range questions {
+		if echos[i] || i > 0 {
+			return nil, fmt.Errorf("%w: %q", errAsksMore, q)
 		}
 		answers[i] = password
 	}
 	return answers, nil
+}
+
+// authMethods lists the SSH methods that sshAuth uses for login.
+func authMethods(login *SSHLogin) []string {
+	if login.Password != "" {
+		return []string{"password", "keyboard-interactive"}
+	}
+	return []string{"publickey"}
 }
 
 var (
@@ -289,6 +388,9 @@ func sshDial(ctx context.Context, addrs string, port int32, viaTailnet bool) (ne
 			return conn, nil
 		}
 		err = connectError(addr, derr)
+		if errors.Is(derr, syscall.ECONNREFUSED) {
+			err = fmt.Errorf("%sconnecting to %s: %w", sshErrRefused, addr, derr)
+		}
 	}
 	return nil, err
 }
@@ -301,6 +403,10 @@ func sshHandshake(ctx context.Context, raw net.Conn, login *SSHLogin, auth []ssh
 	}
 	var seen string
 	changed := false
+	// What the server said it allows when it turned down a method, and
+	// whether it took one and asked for another, as with a key and a code.
+	var allowed []string
+	partial := false
 	config := &ssh.ClientConfig{
 		User: login.User,
 		Auth: auth,
@@ -311,6 +417,11 @@ func sshHandshake(ctx context.Context, raw net.Conn, login *SSHLogin, auth []ssh
 				return errors.New("the host key changed")
 			}
 			return nil
+		},
+		AuthCallback: func(a *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
+			allowed = a.AllowedMethods
+			partial = partial || len(a.PartialSuccessMethods) > 0
+			return nil, nil
 		},
 	}
 	if known != nil {
@@ -335,7 +446,12 @@ func sshHandshake(ctx context.Context, raw net.Conn, login *SSHLogin, auth []ssh
 		switch {
 		case changed:
 			return nil, errors.New(sshErrHostKey + seen)
+		case errors.Is(err, errAsksMore) || partial:
+			return nil, errors.New(sshErrInteractive + err.Error())
 		case strings.Contains(err.Error(), "unable to authenticate"):
+			if len(allowed) > 0 && !slices.ContainsFunc(authMethods(login), func(m string) bool { return slices.Contains(allowed, m) }) {
+				return nil, errors.New(sshErrMethod + strings.Join(allowed, ","))
+			}
 			return nil, errors.New(sshErrAuth + err.Error())
 		case ctx.Err() != nil || isTimeout(err):
 			return nil, errors.New(errTimeout + err.Error())
@@ -547,6 +663,10 @@ func (c *SSHConn) keepalive() {
 // HostKey returns the key the server showed, in authorized_keys form.
 func (c *SSHConn) HostKey() string { return c.hostKey }
 
+// JumpHostKey returns the key the jump host showed, in authorized_keys form,
+// or "" without a jump host.
+func (c *SSHConn) JumpHostKey() string { return c.jumpHostKey }
+
 // Closed reports whether the connection ended. A closed connection opens no
 // more streams.
 func (c *SSHConn) Closed() bool {
@@ -563,6 +683,9 @@ func (c *SSHConn) Close() {
 	c.closeOnce.Do(func() {
 		close(c.closed)
 		c.client.Close()
+		if c.jump != nil {
+			c.jump.Close()
+		}
 	})
 }
 

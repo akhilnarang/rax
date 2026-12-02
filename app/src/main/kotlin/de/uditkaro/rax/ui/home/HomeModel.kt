@@ -39,6 +39,9 @@ enum class Need {
 
     /** The computer showed another SSH host key than the one Rax saved. The host's page can trust it. */
     HostKey,
+
+    /** The same for the jump host. */
+    JumpHostKey,
 }
 
 /**

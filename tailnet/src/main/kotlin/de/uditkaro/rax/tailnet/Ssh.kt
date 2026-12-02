@@ -6,10 +6,9 @@ import de.uditkaro.rax.tailnet.libtailnet.Libtailnet
 import de.uditkaro.rax.tailnet.libtailnet.SSHConn
 import de.uditkaro.rax.tailnet.libtailnet.SSHLogin
 import de.uditkaro.rax.tailnet.libtailnet.SSHSigner
-import java.net.ConnectException
+import java.io.IOException
 import java.net.InetAddress
 import java.net.Proxy
-import java.net.SocketTimeoutException
 import java.security.MessageDigest
 import java.util.Base64
 import okhttp3.Dns
@@ -36,10 +35,19 @@ sealed interface SshAuth {
  */
 class SshLogin(val user: String, val auth: SshAuth, val hostKey: String?, val socket: String?)
 
+/**
+ * A jump host that Rax signs in to first, as `ssh -J` does: [addresses] and [port] as for
+ * [SshAttempt.connect], and [login], whose socket is not used.
+ */
+class SshJump(val addresses: String, val port: Int, val login: SshLogin)
+
 /** A signed-in SSH connection to a computer that runs Rex. */
 class SshConnection internal constructor(internal val go: SSHConn) {
     /** The key the server showed, in authorized_keys form. */
     val hostKey: String get() = go.hostKey()
+
+    /** The key the jump host showed, in authorized_keys form, or null without one. */
+    val jumpHostKey: String? get() = go.jumpHostKey().ifEmpty { null }
 
     /** Whether the connection ended: the server went away, it was idle, or it was closed. */
     val closed: Boolean get() = go.closed()
@@ -47,38 +55,26 @@ class SshConnection internal constructor(internal val go: SSHConn) {
     fun close() = go.close()
 }
 
-/**
- * One attempt to sign in or to open a stream to Rex. Every call blocks; [cancel] aborts it from
- * another thread. A failure is an [SshFailure], or a [SocketTimeoutException] or [ConnectException]
- * when the computer could not be reached.
- */
+/** One attempt to sign in or to open a stream to Rex. Every call blocks; [cancel] aborts it from another thread. A failure is an [SshFailure]. */
 class SshAttempt {
     private val handle: DialHandle = Libtailnet.newDialHandle()
 
     /**
      * Signs in on [port] of [addresses], which are IP addresses separated by spaces, tried in
      * order. With [viaTailnet], [addresses] is one name that the app's Tailscale node dials, and
-     * the node must be running.
+     * the node must be running. With [jump], Rax signs in to the jump host first, [viaTailnet]
+     * applies to it, and [addresses] is the computer's name, which the jump host looks up.
      */
-    fun connect(addresses: String, port: Int, viaTailnet: Boolean, login: SshLogin, timeoutMillis: Int): SshConnection {
-        val go = SSHLogin().apply {
-            user = login.user
-            hostKey = login.hostKey.orEmpty()
-            socket = login.socket.orEmpty()
-        }
-        var signer: SSHSigner? = null
-        when (val auth = login.auth) {
-            is SshAuth.Password -> go.password = auth.password
-            is SshAuth.PrivateKey -> {
-                go.privateKey = auth.text
-                go.passphrase = auth.passphrase
+    fun connect(addresses: String, port: Int, viaTailnet: Boolean, login: SshLogin, timeoutMillis: Int, jump: SshJump? = null): SshConnection {
+        val signer = login.signer() ?: jump?.login?.signer()
+        return translate {
+            val go = if (jump == null) {
+                handle.connectSSH(addresses, port, viaTailnet, timeoutMillis, login.toGo(), signer)
+            } else {
+                handle.connectSSHJump(jump.addresses, jump.port, jump.login.toGo(), addresses, port, viaTailnet, timeoutMillis, login.toGo(), signer)
             }
-            is SshAuth.PhoneKey -> {
-                go.phoneKey = auth.publicKey
-                signer = SSHSigner { data -> auth.sign(data) }
-            }
+            SshConnection(go)
         }
-        return translate { SshConnection(handle.connectSSH(addresses, port, viaTailnet, timeoutMillis, go, signer)) }
     }
 
     /** Opens a stream to Rex on [connection] and returns a file descriptor that the caller owns. */
@@ -90,8 +86,59 @@ class SshAttempt {
         try {
             block()
         } catch (e: Exception) {
-            throw goFailure(e)
+            throw sshFailure(e)
         }
+}
+
+private fun SshLogin.toGo() = SSHLogin().also { go ->
+    go.user = user
+    go.hostKey = hostKey.orEmpty()
+    go.socket = socket.orEmpty()
+    when (val a = auth) {
+        is SshAuth.Password -> go.password = a.password
+        is SshAuth.PrivateKey -> {
+            go.privateKey = a.text
+            go.passphrase = a.passphrase
+        }
+        is SshAuth.PhoneKey -> go.phoneKey = a.publicKey
+    }
+}
+
+private fun SshLogin.signer(): SSHSigner? = (auth as? SshAuth.PhoneKey)?.let { a -> SSHSigner { data -> a.sign(data) } }
+
+/**
+ * Turns an error from the Go library's SSH calls into an [SshFailure]. Go starts the message with
+ * `jump: ` when the jump host failed, then a word that says why, such as `timeout` or `auth`.
+ */
+internal fun sshFailure(e: Exception): IOException {
+    if (e is IOException) return e
+    val message = e.message.orEmpty()
+    val jump = message.startsWith("jump: ")
+    val text = message.removePrefix("jump: ")
+    val word = text.substringBefore(": ", "")
+    val rest = text.substringAfter(": ")
+    val reason = when (word) {
+        "timeout" -> SshFailure.Reason.TimedOut
+        "unreachable" -> SshFailure.Reason.Unreachable
+        "refused" -> SshFailure.Reason.Refused
+        "auth" -> SshFailure.Reason.SignIn
+        "method" -> SshFailure.Reason.Method
+        "interactive" -> SshFailure.Reason.Interactive
+        "hostkey" -> SshFailure.Reason.HostKeyChanged
+        "forward" -> SshFailure.Reason.Forward
+        "blocked" -> SshFailure.Reason.Blocked
+        "norex" -> SshFailure.Reason.NoRex
+        "rex" -> SshFailure.Reason.RexFailed
+        "ssh" -> SshFailure.Reason.Other
+        else -> SshFailure.Reason.Unreachable
+    }
+    val detail = if (word.isEmpty()) text else rest
+    return SshFailure(
+        reason,
+        if (reason == SshFailure.Reason.HostKeyChanged) "the host key changed" else detail,
+        hostKey = rest.takeIf { reason == SshFailure.Reason.HostKeyChanged },
+        jump = jump,
+    ).apply { initCause(e) }
 }
 
 /**

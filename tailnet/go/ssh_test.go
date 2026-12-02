@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -362,5 +363,220 @@ func TestPasswordSignsInWithEitherMethod(t *testing.T) {
 		if err := login("nope"); err == nil || !strings.HasPrefix(err.Error(), sshErrAuth) {
 			t.Errorf("%s: wrong password: %v", name, err)
 		}
+	}
+}
+
+// serveJump runs an SSH server on a local port that takes the password
+// "jump" and forwards direct-tcpip channels, as a jump host does.
+func serveJump(t *testing.T) int32 {
+	t.Helper()
+	config := &ssh.ServerConfig{PasswordCallback: func(_ ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
+		if string(pw) == "jump" {
+			return nil, nil
+		}
+		return nil, errors.New("wrong")
+	}}
+	_, hostKey, _ := ed25519.GenerateKey(rand.Reader)
+	signer, _ := ssh.NewSignerFromKey(hostKey)
+	config.AddHostKey(signer)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				_, chans, reqs, err := ssh.NewServerConn(c, config)
+				if err != nil {
+					c.Close()
+					return
+				}
+				go ssh.DiscardRequests(reqs)
+				for nc := range chans {
+					var to struct {
+						Host       string
+						Port       uint32
+						OriginHost string
+						OriginPort uint32
+					}
+					if nc.ChannelType() != "direct-tcpip" || ssh.Unmarshal(nc.ExtraData(), &to) != nil {
+						nc.Reject(ssh.UnknownChannelType, "no")
+						continue
+					}
+					target, err := net.Dial("tcp", net.JoinHostPort(to.Host, strconv.Itoa(int(to.Port))))
+					if err != nil {
+						nc.Reject(ssh.ConnectionFailed, "connect failed: Connection refused")
+						continue
+					}
+					ch, chReqs, err := nc.Accept()
+					if err != nil {
+						target.Close()
+						continue
+					}
+					go ssh.DiscardRequests(chReqs)
+					go func() { io.Copy(ch, target); ch.CloseWrite() }()
+					go func() { io.Copy(target, ch); target.Close() }()
+				}
+			}()
+		}
+	}()
+	return int32(l.Addr().(*net.TCPAddr).Port)
+}
+
+func passwordServer(t *testing.T) int32 {
+	return serveSignIn(t, &ssh.ServerConfig{PasswordCallback: func(_ ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
+		if string(pw) == "secret" {
+			return nil, nil
+		}
+		return nil, errors.New("wrong")
+	}})
+}
+
+// closedPort returns a local port that nothing listens on.
+func closedPort(t *testing.T) int32 {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	l.Close()
+	return int32(port)
+}
+
+func TestJumpHostSignsInToBothAndTellsWhichFailed(t *testing.T) {
+	jump := serveJump(t)
+	target := passwordServer(t)
+	connect := func(jumpPassword string, port int32, password string) error {
+		_, err := NewDialHandle().ConnectSSHJump("127.0.0.1", jump, &SSHLogin{User: "j", Password: jumpPassword},
+			"127.0.0.1", port, false, 10_000, &SSHLogin{User: "me", Password: password}, nil)
+		return err
+	}
+	// Signed in to both, so the failure comes from asking Rex for its socket.
+	if err := connect("jump", target, "secret"); err == nil || !strings.HasPrefix(err.Error(), sshErrSSH) {
+		t.Errorf("both right: %v", err)
+	}
+	if err := connect("jump", target, "nope"); err == nil || !strings.HasPrefix(err.Error(), sshErrAuth) {
+		t.Errorf("wrong password for the computer: %v", err)
+	}
+	if err := connect("nope", target, "secret"); err == nil || !strings.HasPrefix(err.Error(), sshErrJump+sshErrAuth) {
+		t.Errorf("wrong password for the jump host: %v", err)
+	}
+	if err := connect("jump", closedPort(t), "secret"); err == nil || !strings.HasPrefix(err.Error(), sshErrForward) {
+		t.Errorf("computer down: %v", err)
+	}
+	_, err := NewDialHandle().ConnectSSHJump("127.0.0.1", closedPort(t), &SSHLogin{User: "j", Password: "jump"},
+		"127.0.0.1", target, false, 10_000, &SSHLogin{User: "me", Password: "secret"}, nil)
+	if err == nil || !strings.HasPrefix(err.Error(), sshErrJump+sshErrRefused) {
+		t.Errorf("jump host down: %v", err)
+	}
+}
+
+func TestJumpHostThatForbidsForwarding(t *testing.T) {
+	// serveSignIn refuses every channel as prohibited.
+	jump := passwordServer(t)
+	_, err := NewDialHandle().ConnectSSHJump("127.0.0.1", jump, &SSHLogin{User: "j", Password: "secret"},
+		"127.0.0.1", 22, false, 10_000, &SSHLogin{User: "me", Password: "secret"}, nil)
+	if err == nil || !strings.HasPrefix(err.Error(), sshErrBlocked) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestSignInErrorsSayWhatTheServerWants(t *testing.T) {
+	keysOnly := serveSignIn(t, &ssh.ServerConfig{PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) {
+		return nil, errors.New("no")
+	}})
+	_, err := NewDialHandle().ConnectSSH("127.0.0.1", keysOnly, false, 10_000, &SSHLogin{User: "me", Password: "pw"}, nil)
+	if err == nil || err.Error() != sshErrMethod+"publickey" {
+		t.Errorf("password on a server that takes only keys: %v", err)
+	}
+
+	code := serveSignIn(t, &ssh.ServerConfig{KeyboardInteractiveCallback: func(_ ssh.ConnMetadata, ask ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+		_, err := ask("", "", []string{"Password:", "Verification code:"}, []bool{false, false})
+		return nil, err
+	}})
+	_, err = NewDialHandle().ConnectSSH("127.0.0.1", code, false, 10_000, &SSHLogin{User: "me", Password: "pw"}, nil)
+	if err == nil || !strings.HasPrefix(err.Error(), sshErrInteractive) {
+		t.Errorf("a server that asks for a code: %v", err)
+	}
+
+	_, err = NewDialHandle().ConnectSSH("127.0.0.1", closedPort(t), false, 10_000, &SSHLogin{User: "me", Password: "pw"}, nil)
+	if err == nil || !strings.HasPrefix(err.Error(), sshErrRefused) {
+		t.Errorf("nothing on the port: %v", err)
+	}
+}
+
+func TestJumpHostThatGoesQuietTimesOut(t *testing.T) {
+	jump := serveJump(t)
+	// The computer takes the connection and never answers.
+	quiet, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { quiet.Close() })
+	reached := make(chan struct{})
+	go func() {
+		if c, err := quiet.Accept(); err == nil {
+			defer c.Close()
+			// Wait for the phone's version line, so the sign-in has begun.
+			bufio.NewReader(c).ReadString('\n')
+			close(reached)
+			<-t.Context().Done()
+		}
+	}()
+	// Between the phone and the jump host, a link that drops everything
+	// once the jump host has reached the computer.
+	proxy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { proxy.Close() })
+	go func() {
+		in, err := proxy.Accept()
+		if err != nil {
+			return
+		}
+		defer in.Close()
+		out, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(jump))))
+		if err != nil {
+			return
+		}
+		defer out.Close()
+		pass := func(dst, src net.Conn) {
+			buf := make([]byte, 32<<10)
+			for {
+				n, err := src.Read(buf)
+				if err != nil {
+					return
+				}
+				select {
+				case <-reached:
+					continue
+				default:
+				}
+				dst.Write(buf[:n])
+			}
+		}
+		go pass(out, in)
+		pass(in, out)
+	}()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := NewDialHandle().ConnectSSHJump("127.0.0.1", int32(proxy.Addr().(*net.TCPAddr).Port), &SSHLogin{User: "j", Password: "jump"},
+			"127.0.0.1", int32(quiet.Addr().(*net.TCPAddr).Port), false, 1_500, &SSHLogin{User: "me", Password: "secret"}, nil)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.HasPrefix(err.Error(), errTimeout) {
+			t.Errorf("got %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("still signing in long after the timeout")
 	}
 }

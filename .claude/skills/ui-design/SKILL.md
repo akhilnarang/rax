@@ -105,11 +105,16 @@ with a row to install it, which shows the download's progress and says when it f
 
 ## Adding a host
 
-The editor starts with Scan QR code, for the code `rex server tailscale pair` shows. An `ssh://`
-address adds a choice of how to sign in: Rax's key (shown with a copy button and where to put it),
-a pasted private key, or a password. A passphrase field appears only for a key that needs one. Saved
-secrets are never shown again, and an empty field keeps them. When a computer's SSH host key
-changes, Home says so with Review, which opens the editor at the new key's fingerprint and Trust.
+The editor starts with a choice between Rex and SSH. Rex has Scan QR code, for the code
+`rex server tailscale pair` shows, and one address field. SSH has a field each for the computer,
+the port (empty means 22) and the user; pasting `user@host`, or an `ssh://` address into either
+mode, fills them all. Then a choice of how to sign in: Rax's key (shown with a copy button and
+where to put it), a pasted private key, or a password. A passphrase field appears only for a key
+that needs one. A pasted private key shows as dots, like a password, until its eye button shows it, so it
+does not end up in a screenshot. Saved secrets are never shown again, and an empty field keeps them. Through a jump
+host, under Connection, adds the jump host's fields and how to sign in to it, which starts as
+Same as the computer. When an SSH host key changes, Home says whose with Review, which opens the
+editor at the new key's fingerprint and Trust.
 
 ## Feedback
 

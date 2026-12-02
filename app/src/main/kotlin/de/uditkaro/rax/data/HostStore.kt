@@ -2,6 +2,7 @@ package de.uditkaro.rax.data
 
 import android.content.Context
 import android.util.Log
+import de.uditkaro.rax.rex.RexEndpoint
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
@@ -27,7 +28,18 @@ data class Host(
     val tailnet: Boolean = false,
     /** How Rax signs in when [address] is an `ssh://` address. The key and the password are in [SshStore]. */
     val sshSignIn: SshSignIn = SshSignIn.PhoneKey,
-)
+    /** The jump host that Rax signs in to first, as `user@host[:port]`, or null to connect directly. */
+    val sshJump: String? = null,
+    /** How Rax signs in to [sshJump], or null to sign in the same way as to the computer. Its secrets are in [SshStore] under [jumpId]. */
+    val sshJumpSignIn: SshSignIn? = null,
+) {
+    /** The ID under which [SshStore] keeps the jump host's secrets and host key. */
+    val jumpId: String get() = SshStore.jumpId(id)
+
+    /** The computer Rax connects to first at [endpoint]: the jump host, or the computer itself. */
+    fun firstHop(endpoint: RexEndpoint): String =
+        sshJump?.takeIf { endpoint.ssh != null }?.let(RexEndpoint::parseSshTarget)?.host ?: endpoint.host
+}
 
 @Serializable
 enum class SshSignIn {

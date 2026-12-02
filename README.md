@@ -43,7 +43,7 @@ If you already use the Tailscale app on your phone, turn on **Use the Tailscale 
 
 If you can SSH into your computer and Rex is installed there, you don't need Tailscale or any extra open ports.
 
-Add a host with an address like `ssh://you@devbox`, or `ssh://you@devbox:2222` for a custom port. If the Rex server isn't running yet, Rax starts it automatically.
+Add a host, choose **SSH**, and enter the computer, its port if it isn't 22, and your user. You can also paste an address like `ssh://you@devbox:2222`. If the Rex server isn't running yet, Rax starts it automatically.
 
 You can sign in with:
 
@@ -52,6 +52,8 @@ You can sign in with:
 - **Password**: your regular SSH password.
 
 Keys and passwords stay encrypted on your phone. If you want to reach SSH over your tailnet, turn on **Through Tailscale** on the host.
+
+If the computer is only reachable through another one, as with `ssh -J`, turn on **Through a jump host** and enter that computer. Rax signs in to the jump host first, the same way as to your computer or another way you choose, and connects to your computer from there.
 
 ### On the same network
 

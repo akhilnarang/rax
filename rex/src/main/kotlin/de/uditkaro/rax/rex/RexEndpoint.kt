@@ -55,6 +55,9 @@ class RexEndpoint private constructor(val base: HttpUrl, val ssh: SshTarget? = n
             }
 
         val display: String get() = "$user@$address"
+
+        /** The address in the form `rex -S` takes, such as `ssh://me@devbox:2222`. */
+        val uri: String get() = "ssh://$display${socket.orEmpty()}"
     }
 
     companion object {
@@ -113,6 +116,12 @@ class RexEndpoint private constructor(val base: HttpUrl, val ssh: SshTarget? = n
             if (parsed.host.isBlank()) return Parsed.Invalid(Reason.BadAddress)
             // Rex serves its endpoints at the root; a path the user pasted, such as /api/control, is dropped.
             return Parsed.Ok(RexEndpoint(parsed.newBuilder().encodedPath("/").query(null).fragment(null).build()))
+        }
+
+        /** The computer in `user@host[:port]`, with or without `ssh://` before it, or null if it is not one. */
+        fun parseSshTarget(input: String): SshTarget? {
+            val rest = input.trim().let { if (isSsh(it)) it.substringAfter("://") else it }
+            return ((parseSsh(rest) as? Parsed.Ok)?.endpoint?.ssh)
         }
 
         /** `user@host[:port][/socket]`, after `ssh://`. */

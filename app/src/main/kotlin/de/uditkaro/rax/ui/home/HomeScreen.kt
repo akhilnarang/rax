@@ -238,13 +238,14 @@ private fun HostHeader(card: HostCard, actions: HomeActions, creating: Boolean) 
                         Need.TailscaleSignIn -> R.string.link_needs_tailnet
                         Need.LocalNetwork -> R.string.link_needs_local_network
                         Need.HostKey -> R.string.link_needs_host_key
+                        Need.JumpHostKey -> R.string.link_needs_jump_host_key
                     },
                 ),
                 stringResource(
                     when (link.need) {
                         Need.TailscaleSignIn -> R.string.link_sign_in
                         Need.LocalNetwork -> R.string.link_allow
-                        Need.HostKey -> R.string.link_review
+                        Need.HostKey, Need.JumpHostKey -> R.string.link_review
                     },
                 ),
             ) { actions.allow(card.host, link.need) }

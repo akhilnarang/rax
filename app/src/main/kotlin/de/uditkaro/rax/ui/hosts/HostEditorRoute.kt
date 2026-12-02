@@ -33,32 +33,39 @@ fun HostEditorRoute(graph: AppGraph, system: SystemActions, key: Screen.HostEdit
     val asked by graph.permissions.asked.collectAsStateWithLifecycle()
     val list = hosts ?: return
     val host = key.hostId?.let { id -> list.firstOrNull { it.id == id } ?: return }
-    val savedSecrets by produceState<SshStore.Saved?>(null, host?.id) {
-        value = host?.let { graph.sshStore.saved(it.id) } ?: SshStore.Saved(privateKey = false, password = false)
+    val none = SshStore.Saved(privateKey = false, password = false)
+    val savedSecrets by produceState<Pair<SshStore.Saved, SshStore.Saved>?>(null, host?.id) {
+        value = host?.let { graph.sshStore.saved(it.id) to graph.sshStore.saved(it.jumpId) } ?: (none to none)
     }
-    val secrets = savedSecrets ?: return
+    val (secrets, jumpSecrets) = savedSecrets ?: return
     val mono = rememberTerminalFontFamily(graph, settings?.fontId ?: return)
     val r = context.resources
     val state = host?.let { states[it.id] }
-    val changedHostKey = when (val link = state?.link) {
+    val keyProblem = when (val link = state?.link) {
         is RexClient.State.Down -> link.problem
         is RexClient.State.Connecting -> link.lastProblem
         else -> null
-    }.let { it as? Problem.Ssh }?.takeIf { it.reason == SshFailure.Reason.HostKeyChanged }?.hostKey
-    val ssh = remember(secrets, changedHostKey, host) {
+    }.let { it as? Problem.Ssh }?.takeIf { it.reason == SshFailure.Reason.HostKeyChanged }
+    val changedHostKey = keyProblem?.takeIf { !it.jump }?.hostKey
+    val changedJumpHostKey = keyProblem?.takeIf { it.jump }?.hostKey
+    fun trust(id: String?, key: String?) {
+        if (host == null || id == null || key == null) return
+        graph.scope.launch {
+            graph.sshStore.saveHostKey(id, key)
+            graph.retry(host)
+        }
+    }
+    val ssh = remember(secrets, jumpSecrets, keyProblem, host) {
         SshEditing(
             phoneKey = { withContext(Dispatchers.IO) { graph.phoneKey.authorizedKey() } },
             hasPrivateKey = secrets.privateKey,
             hasPassword = secrets.password,
             changedHostKey = changedHostKey,
-            onTrust = {
-                if (host != null && changedHostKey != null) {
-                    graph.scope.launch {
-                        graph.sshStore.saveHostKey(host.id, changedHostKey)
-                        graph.retry(host)
-                    }
-                }
-            },
+            onTrust = { trust(host?.id, changedHostKey) },
+            hasJumpPrivateKey = jumpSecrets.privateKey,
+            hasJumpPassword = jumpSecrets.password,
+            changedJumpHostKey = changedJumpHostKey,
+            onTrustJump = { trust(host?.jumpId, changedJumpHostKey) },
         )
     }
 
@@ -95,19 +102,31 @@ fun HostEditorRoute(graph: AppGraph, system: SystemActions, key: Screen.HostEdit
         },
         ssh = ssh,
         askCamera = system.askCamera,
-        onSave = { saved, typed ->
+        onSave = { saved, typed, jumpTyped ->
             val isSsh = RexEndpoint.isSsh(saved.address)
             graph.scope.launch {
                 // The secrets go first, because saving the host can start its connection at once.
-                when {
-                    !isSsh -> graph.sshStore.forget(saved.id)
-                    saved.sshSignIn == SshSignIn.PhoneKey -> graph.sshStore.forgetSecrets(saved.id)
-                    saved.sshSignIn == SshSignIn.OwnKey -> typed.privateKey?.let { graph.sshStore.saveOwnKey(saved.id, it, typed.passphrase) }
-                    else -> typed.password?.let { graph.sshStore.savePassword(saved.id, it) }
+                val store = graph.sshStore
+                if (!isSsh) {
+                    store.forget(saved.id)
+                } else {
+                    // A host key belongs to one computer, so another address starts over with the key it shows.
+                    if (host != null && sshAddress(host.address) != sshAddress(saved.address)) store.forgetHostKey(saved.id)
+                    saveSecrets(store, saved.id, saved.sshSignIn, typed)
+                    val jumpSignIn = saved.sshJumpSignIn
+                    when {
+                        saved.sshJump == null -> store.forgetJump(saved.id)
+                        else -> {
+                            if (host?.sshJump != null && sshAddress(host.sshJump) != sshAddress(saved.sshJump)) store.forgetHostKey(saved.jumpId)
+                            if (jumpSignIn == null) store.forgetSecrets(saved.jumpId) else saveSecrets(store, saved.jumpId, jumpSignIn, jumpTyped)
+                        }
+                    }
                 }
                 graph.hostStore.save(saved)
-                // A host that failed to sign in tries again with what was just saved.
-                if (isSsh && host != null) graph.retry(saved)
+                // A host that failed to sign in tries again with what was just saved. A host on another
+                // computer gets a new connection anyway, and waking the old one would reach the old computer.
+                val moved = host != null && (sshAddress(host.address) != sshAddress(saved.address) || host.sshJump != saved.sshJump)
+                if (isSsh && host != null && !moved) graph.retry(saved)
             }
             // Asked here, where the user has just chosen a computer on the local network, and only once;
             // after that, Home offers it on the hosts that need it.
@@ -127,8 +146,21 @@ fun HostEditorRoute(graph: AppGraph, system: SystemActions, key: Screen.HostEdit
     )
 }
 
+/** Saves what [id] signs in with: nothing for the phone's key, else what was typed, if anything. */
+private suspend fun saveSecrets(store: SshStore, id: String, signIn: SshSignIn, typed: SshSecrets) {
+    when (signIn) {
+        SshSignIn.PhoneKey -> store.forgetSecrets(id)
+        SshSignIn.OwnKey -> typed.privateKey?.let { store.saveOwnKey(id, it, typed.passphrase) }
+        SshSignIn.Password -> typed.password?.let { store.savePassword(id, it) }
+    }
+}
+
+/** The computer and port of an SSH address, which its host key belongs to. */
+private fun sshAddress(address: String): Pair<String, Int>? = RexEndpoint.parseSshTarget(address)?.let { it.host.lowercase() to it.port }
+
 /** Whether [host] can be on the local network. A name that was not looked up yet can be. */
 private fun mayBeLocal(graph: AppGraph, host: Host): Boolean {
-    val name = (RexEndpoint.parse(host.address, host.tailnet) as? RexEndpoint.Companion.Parsed.Ok)?.endpoint?.host ?: return false
+    val endpoint = (RexEndpoint.parse(host.address, host.tailnet) as? RexEndpoint.Companion.Parsed.Ok)?.endpoint ?: return false
+    val name = host.firstHop(endpoint)
     return LocalNetwork.covers(name) ?: graph.localNetwork.names.value[name] ?: true
 }
