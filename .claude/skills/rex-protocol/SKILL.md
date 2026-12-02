@@ -203,12 +203,22 @@ refused. Decisions on top:
 - `RexEndpoint.ssh` is set and the HTTP URL is a placeholder. The host's `OkHttpClient` comes from
   `sshClientBuilder` in `:tailnet`: SSH sockets, a fixed loopback DNS, no proxy and
   `retryOnConnectionFailure(false)`, so a refused sign-in is not tried again at once.
-- Sign-in, a changed host key and a missing `rex` are `Problem.Ssh` (`SshFailure` thrown by the
-  socket), and `RexClient` does not retry them on its own: they wait for Retry, the app coming to the
-  foreground or a network change. The handshake timeout is 30 s, since signing in and starting Rex
-  come first. A timeout or an unreachable computer is a plain `Unreachable`.
+- Every SSH failure is a `Problem.Ssh` (`SshFailure` thrown by the socket) with a reason, and
+  `jump` set when the jump host failed, so Home names the computer that failed and why: no such
+  name, refused on the port, no answer, the key or password not accepted, a method the server does
+  not allow (it lists what it allows), a second step such as a one-time code, a jump host that
+  cannot reach the computer or forbids forwarding, and Rex's own message when it did not start.
+  Network reasons (`SshFailure.Reason.network`) are retried with backoff and wait 3 s before they
+  show, like `Unreachable`. The others wait for Retry, the app coming to the foreground or a network
+  change. The handshake timeout is 30 s, since signing in and starting Rex come first.
 - The host key is accepted the first time and saved in `SshStore`. A different key blocks the host
-  until the user trusts it in the host editor, which shows its SHA-256 fingerprint.
+  until the user trusts it in the host editor, which shows its SHA-256 fingerprint. Changing the
+  computer or port in the editor forgets the saved key.
+- A jump host (`Host.sshJump`, `user@host[:port]`) is signed in to first, and the computer is
+  reached through a `direct-tcpip` channel, so the jump host looks up the computer's name.
+  `Host.sshJumpSignIn` null signs in to it the same way as to the computer, with the computer's
+  secrets. Its own secrets and host key are in `SshStore` under `Host.jumpId`. Through Tailscale
+  and the local network permission apply to the jump host, the first computer Rax dials.
 - What to sign in with is read at each sign-in, so a new password applies at the next one without
   rebuilding the host.
 

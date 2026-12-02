@@ -168,6 +168,29 @@ class HomeMappingTest {
         assertEquals(Link.Offline("#${R.string.problem_ssh_no_rex}"), link(SshSignIn.PhoneKey, Problem.Ssh(SshFailure.Reason.NoRex, "")))
         val changed = Problem.Ssh(SshFailure.Reason.HostKeyChanged, "", hostKey = "ssh-ed25519 AAAA")
         assertEquals(Link.Blocked(Need.HostKey), link(SshSignIn.PhoneKey, changed))
+        assertEquals(Link.Blocked(Need.JumpHostKey), link(SshSignIn.PhoneKey, changed.copy(jump = true)))
+        assertEquals(Link.Offline("#${R.string.problem_ssh_method_password}"), link(SshSignIn.Password, Problem.Ssh(SshFailure.Reason.Method, "publickey")))
+        assertEquals(Link.Offline("#${R.string.problem_ssh_blocked}"), link(SshSignIn.Password, Problem.Ssh(SshFailure.Reason.Blocked, "")))
+        assertEquals(Link.Offline("#${R.string.problem_ssh_rex_failed_why}"), link(SshSignIn.Password, Problem.Ssh(SshFailure.Reason.RexFailed, "boom")))
+    }
+
+    @Test
+    fun aJumpHostIsSignedInToTheWayItWasChosen() {
+        fun link(jumpSignIn: SshSignIn?, problem: Problem) = hostLink(
+            r,
+            Host(name = "h", address = "ssh://me@devbox", sshSignIn = SshSignIn.PhoneKey, sshJump = "j@203.0.113.5", sshJumpSignIn = jumpSignIn),
+            HostState(link = RexClient.State.Down(problem, null, attempt = 0, failingMs = 0)),
+            access,
+        )
+        val refused = Problem.Ssh(SshFailure.Reason.SignIn, "unable to authenticate", jump = true)
+        assertEquals(Link.Offline("#${R.string.problem_ssh_password}"), link(SshSignIn.Password, refused))
+        assertEquals(Link.Offline("#${R.string.problem_ssh_phone_key}"), link(null, refused))
+    }
+
+    @Test
+    fun aNetworkProblemOverSshWaitsLikeAnyOther() {
+        val lost = Problem.Ssh(SshFailure.Reason.TimedOut, "")
+        assertEquals(Link.Connecting, linkWith(RexClient.State.Connecting(attempt = 1, lastProblem = lost, failingMs = 100)))
     }
 
     @Test

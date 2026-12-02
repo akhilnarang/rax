@@ -120,4 +120,20 @@ class RexEndpointTest {
         assertTrue(ssh("ssh://me@devbox") != ssh("ssh://you@devbox"))
         assertEquals(ssh("ssh://me@devbox"), ssh("ssh://me@devbox:22"))
     }
+
+    @Test
+    fun sshTargetsReadWithOrWithoutTheScheme() {
+        assertEquals(RexEndpoint.SshTarget("me", "bastion", 22, null), RexEndpoint.parseSshTarget("me@bastion"))
+        assertEquals(RexEndpoint.SshTarget("me", "bastion", 2222, null), RexEndpoint.parseSshTarget("ssh://me@bastion:2222"))
+        assertEquals(RexEndpoint.SshTarget("me", "fd00::5", 22, null), RexEndpoint.parseSshTarget("me@[fd00::5]"))
+        assertEquals(null, RexEndpoint.parseSshTarget("bastion"))
+        assertEquals(null, RexEndpoint.parseSshTarget("me@"))
+    }
+
+    @Test
+    fun anSshTargetWritesTheAddressItWasReadFrom() {
+        for (uri in listOf("ssh://me@devbox", "ssh://me@devbox:2222", "ssh://me@[fd00::5]:2222", "ssh://me@devbox/tmp/rex.sock")) {
+            assertEquals(uri, RexEndpoint.parseSshTarget(uri)?.uri)
+        }
+    }
 }

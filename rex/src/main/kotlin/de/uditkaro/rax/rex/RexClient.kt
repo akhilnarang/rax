@@ -70,18 +70,50 @@ sealed interface Problem {
     data class Incompatible(val reason: String) : Problem
     data class Closed(val code: Int, val reason: String) : Problem
 
-    /** SSH to the computer failed before Rex was reached. [hostKey] is the key it showed when that key changed. */
-    data class Ssh(val reason: SshFailure.Reason, val detail: String, val hostKey: String? = null) : Problem
+    /**
+     * SSH to the computer, or to the jump host when [jump] is set, failed before Rex was reached.
+     * [hostKey] is the key it showed when that key changed.
+     */
+    data class Ssh(val reason: SshFailure.Reason, val detail: String, val hostKey: String? = null, val jump: Boolean = false) : Problem
 }
 
-/** Thrown by the sockets of a host that Rax reaches through SSH, when SSH fails before Rex is reached. */
-class SshFailure(val reason: Reason, message: String, val hostKey: String? = null) : IOException(message) {
+/**
+ * Thrown by the sockets of a host that Rax reaches through SSH, when SSH fails before Rex is reached.
+ * [jump] says that the jump host failed rather than the computer. [message] is the detail: for
+ * [Reason.Method] the methods the server allows, separated by commas, for [Reason.Forward] the jump
+ * host's reason, and for [Reason.RexFailed] what Rex printed.
+ */
+class SshFailure(val reason: Reason, message: String, val hostKey: String? = null, val jump: Boolean = false) : IOException(message) {
     enum class Reason {
+        /** The name does not resolve. */
+        NoName,
+
+        /** Nothing listens on the port. */
+        Refused,
+
+        /** No answer in time. */
+        TimedOut,
+
+        /** No route to the computer, or the connection broke. */
+        Unreachable,
+
         /** The computer did not accept the key or the password. */
         SignIn,
 
+        /** The computer does not allow the way Rax signs in, such as a password where it takes only keys. */
+        Method,
+
+        /** The computer asks for more than the key or the password, such as a one-time code. */
+        Interactive,
+
         /** The computer showed another host key than the one Rax saved. */
         HostKeyChanged,
+
+        /** The jump host could not connect to the computer. */
+        Forward,
+
+        /** The jump host does not allow connections through it. */
+        Blocked,
 
         /** SSH found no rex command on the computer. */
         NoRex,
@@ -89,6 +121,10 @@ class SshFailure(val reason: Reason, message: String, val hostKey: String? = nul
         /** Rex on the computer did not start or did not say where it listens. */
         RexFailed,
         Other,
+        ;
+
+        /** Whether the network caused it, so that trying again later can work without the user doing anything. */
+        val network: Boolean get() = this == NoName || this == Refused || this == TimedOut || this == Unreachable || this == Forward
     }
 }
 
@@ -378,7 +414,7 @@ class RexClient(
         if (problem is Problem.Incompatible) return null
         if (problem is Problem.Refused && problem.httpStatus == 403) return null
         // Trying again cannot help until the user changes something on the computer or in Rax.
-        if (problem is Problem.Ssh && problem.reason != SshFailure.Reason.RexFailed && problem.reason != SshFailure.Reason.Other) return null
+        if (problem is Problem.Ssh && !problem.reason.network && problem.reason != SshFailure.Reason.RexFailed && problem.reason != SshFailure.Reason.Other) return null
         val base = minOf(30_000L, 500L shl minOf(attempt, 6))
         return base + Random.nextLong(base / 5 + 1)
     }
@@ -507,7 +543,7 @@ class RexClient(
             }
         }
         generateSequence(t) { it.cause }.firstNotNullOfOrNull { it as? SshFailure }?.let {
-            return Problem.Ssh(it.reason, it.message.orEmpty(), it.hostKey)
+            return Problem.Ssh(it.reason, it.message.orEmpty(), it.hostKey, it.jump)
         }
         return when (t) {
             is SSLException -> Problem.Tls(t.message ?: "TLS failed")

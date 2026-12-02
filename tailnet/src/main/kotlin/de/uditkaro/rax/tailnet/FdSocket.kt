@@ -5,7 +5,6 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
-import de.uditkaro.rax.rex.SshFailure
 import java.io.FileDescriptor
 import java.io.IOException
 import java.io.InputStream
@@ -52,21 +51,16 @@ internal class FdSocketFactory(private val newDial: () -> PendingDial, private v
 }
 
 /**
- * Turns an error from the Go library into the exception OkHttp and RexClient expect. Go starts the
- * message with a word that says why, such as `timeout` or `auth`. An [IOException] is already one.
+ * Turns an error from the Go library's dials through the node into the exception OkHttp and
+ * RexClient expect. Go starts the message with a word that says why, such as `timeout`. An
+ * [IOException] is already one. Errors of SSH calls go through [sshFailure].
  */
 internal fun goFailure(e: Exception): IOException {
     if (e is IOException) return e
     val message = e.message.orEmpty()
     val word = message.substringBefore(": ", "")
-    val rest = message.substringAfter(": ")
     return when (word) {
         "timeout" -> SocketTimeoutException(message)
-        "auth" -> SshFailure(SshFailure.Reason.SignIn, rest)
-        "hostkey" -> SshFailure(SshFailure.Reason.HostKeyChanged, "the host key changed", hostKey = rest)
-        "norex" -> SshFailure(SshFailure.Reason.NoRex, rest)
-        "rex" -> SshFailure(SshFailure.Reason.RexFailed, rest)
-        "ssh" -> SshFailure(SshFailure.Reason.Other, rest)
         else -> ConnectException(message)
     }.apply { initCause(e) }
 }

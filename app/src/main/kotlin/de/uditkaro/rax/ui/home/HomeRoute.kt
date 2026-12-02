@@ -79,7 +79,7 @@ fun HomeRoute(graph: AppGraph, system: SystemActions, open: (Screen) -> Unit) {
                 when (need) {
                     Need.TailscaleSignIn -> signIn()
                     Need.LocalNetwork -> system.askLocalNetwork()
-                    Need.HostKey -> currentOpen(Screen.HostEditor(host.id))
+                    Need.HostKey, Need.JumpHostKey -> currentOpen(Screen.HostEditor(host.id))
                 }
             },
             settings = { currentOpen(Screen.Settings) },

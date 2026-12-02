@@ -159,7 +159,9 @@ Rax has no `ssh` command to run, so `:tailnet`'s Go library is its SSH client (`
 It does the same steps, with one connection per host and a channel per WebSocket. It also tries
 `~/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex`,
 because on a Mac `rex` is on the PATH only in the shells Rex opens. It accepts a computer's host key the first time
-and refuses a different one until the user trusts it.
+and refuses a different one until the user trusts it. Rex takes a jump host only from the user's `~/.ssh/config`
+(`ProxyJump`), since it runs the system `ssh`; Rax has no such file, so a host can name a jump host itself, and
+Rax signs in to it and opens a `direct-tcpip` channel to the computer, as `ssh -J` does.
 
 ### 2.3 Local-only methods
 

@@ -71,11 +71,18 @@ class SshStore(context: Context) {
         SECRETS.forEach { p.remove(key(it, hostId)) }
     }
 
+    suspend fun forgetHostKey(hostId: String) = data.edit { p -> p.remove(key(HOST_KEY, hostId)) }
+
     suspend fun saveHostKey(hostId: String, hostKey: String) = data.edit { p -> p[key(HOST_KEY, hostId)] = hostKey }
 
-    /** Forgets everything about [hostId], for a host that was deleted. */
+    /** Forgets everything about [hostId] and its jump host, for a host that was deleted. */
     suspend fun forget(hostId: String) = data.edit { p ->
-        (SECRETS + HOST_KEY).forEach { p.remove(key(it, hostId)) }
+        for (id in listOf(hostId, jumpId(hostId))) (SECRETS + HOST_KEY).forEach { p.remove(key(it, id)) }
+    }
+
+    /** Forgets everything about the jump host of [hostId], for a host that no longer uses one. */
+    suspend fun forgetJump(hostId: String) = data.edit { p ->
+        (SECRETS + HOST_KEY).forEach { p.remove(key(it, jumpId(hostId))) }
     }
 
     private fun key(kind: String, hostId: String) = stringPreferencesKey(kind + hostId)
@@ -109,6 +116,9 @@ class SshStore(context: Context) {
     }
 
     companion object {
+        /** The ID under which the secrets and the host key of the jump host of [hostId] are kept. */
+        fun jumpId(hostId: String) = "$hostId/jump"
+
         private const val KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "rax_ssh_secrets"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"

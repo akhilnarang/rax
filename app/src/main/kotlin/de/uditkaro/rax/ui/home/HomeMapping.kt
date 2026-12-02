@@ -185,19 +185,18 @@ fun waitingText(r: Resources, record: ProgramRecord): String =
 fun problemText(
     r: Resources,
     problem: Problem,
-    viaTailnet: Boolean,
+    host: Host,
     viaTailscaleApp: Boolean = false,
-    sshSignIn: SshSignIn,
 ): String = when (problem) {
     is Problem.Unreachable -> r.getString(
         when {
-            !viaTailnet -> R.string.problem_unreachable
+            !host.tailnet -> R.string.problem_unreachable
             viaTailscaleApp -> R.string.problem_unreachable_tailscale_app
             else -> R.string.problem_unreachable_tailnet
         },
     )
     is Problem.Tls -> r.getString(R.string.problem_tls)
-    is Problem.Refused -> r.getString(if (viaTailnet) R.string.problem_refused_tailnet else R.string.problem_refused)
+    is Problem.Refused -> r.getString(if (host.tailnet) R.string.problem_refused_tailnet else R.string.problem_refused)
     is Problem.NotRex -> r.getString(R.string.problem_not_rex)
     is Problem.Incompatible -> when {
         problem.reason.endsWith("update the server") -> r.getString(R.string.problem_update_rex)
@@ -205,20 +204,59 @@ fun problemText(
         else -> problem.reason
     }
     is Problem.Closed -> r.getString(R.string.problem_closed)
-    is Problem.Ssh -> r.getString(
-        when (problem.reason) {
-            SshFailure.Reason.SignIn -> when (sshSignIn) {
+    is Problem.Ssh -> sshProblemText(r, problem, host, viaTailscaleApp)
+}
+
+/** What went wrong on the way to Rex through SSH, naming the computer or the jump host that failed. */
+private fun sshProblemText(r: Resources, problem: Problem.Ssh, host: Host, viaTailscaleApp: Boolean): String {
+    val computer = (RexEndpoint.parse(host.address, host.tailnet) as? RexEndpoint.Companion.Parsed.Ok)?.endpoint?.ssh
+    val jump = host.sshJump?.let(RexEndpoint::parseSshTarget)
+    val failed = (if (problem.jump) jump else computer)
+    val name = failed?.host ?: r.getString(R.string.problem_ssh_this_computer)
+    val signIn = (if (problem.jump) host.sshJumpSignIn else null) ?: host.sshSignIn
+    // The first computer Rax dials is reached through the node, which says better why it failed.
+    val first = problem.jump || jump == null
+    val detail = problem.detail.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }?.take(DETAIL_MAX)
+    val lost = problem.reason == SshFailure.Reason.NoName || problem.reason == SshFailure.Reason.TimedOut ||
+        problem.reason == SshFailure.Reason.Unreachable
+    if (lost && host.tailnet && first) {
+        return r.getString(if (viaTailscaleApp) R.string.problem_unreachable_tailscale_app else R.string.problem_unreachable_tailnet)
+    }
+    return when (problem.reason) {
+        SshFailure.Reason.NoName -> r.getString(R.string.problem_ssh_no_name, name)
+        SshFailure.Reason.Refused -> r.getString(R.string.problem_ssh_refused, name, failed?.port ?: RexEndpoint.SSH_PORT)
+        SshFailure.Reason.TimedOut -> r.getString(R.string.problem_ssh_timed_out, name)
+        SshFailure.Reason.Unreachable -> r.getString(R.string.problem_ssh_unreachable, name)
+        SshFailure.Reason.SignIn -> r.getString(
+            when (signIn) {
                 SshSignIn.PhoneKey -> R.string.problem_ssh_phone_key
                 SshSignIn.OwnKey -> R.string.problem_ssh_own_key
                 SshSignIn.Password -> R.string.problem_ssh_password
-            }
-            SshFailure.Reason.HostKeyChanged -> R.string.link_needs_host_key
-            SshFailure.Reason.NoRex -> R.string.problem_ssh_no_rex
-            SshFailure.Reason.RexFailed -> R.string.problem_ssh_rex_failed
-            SshFailure.Reason.Other -> R.string.problem_ssh_failed
-        },
-    )
+            },
+            name,
+        )
+        SshFailure.Reason.Method -> r.getString(
+            if (signIn == SshSignIn.Password) R.string.problem_ssh_method_password else R.string.problem_ssh_method_key,
+            name,
+        )
+        SshFailure.Reason.Interactive -> r.getString(R.string.problem_ssh_interactive, name)
+        SshFailure.Reason.HostKeyChanged -> r.getString(if (problem.jump) R.string.link_needs_jump_host_key else R.string.link_needs_host_key)
+        SshFailure.Reason.Forward -> {
+            val via = jump?.host ?: name
+            val to = computer?.host ?: r.getString(R.string.problem_ssh_this_computer)
+            if (detail == null) r.getString(R.string.problem_ssh_forward, via, to) else r.getString(R.string.problem_ssh_forward_why, via, to, detail)
+        }
+        SshFailure.Reason.Blocked -> r.getString(R.string.problem_ssh_blocked, jump?.host ?: name)
+        SshFailure.Reason.NoRex -> r.getString(R.string.problem_ssh_no_rex)
+        SshFailure.Reason.RexFailed ->
+            if (detail == null) r.getString(R.string.problem_ssh_rex_failed) else r.getString(R.string.problem_ssh_rex_failed_why, detail)
+        SshFailure.Reason.Other ->
+            if (detail == null) r.getString(R.string.problem_ssh_failed) else r.getString(R.string.problem_ssh_failed_why, detail)
+    }
 }
+
+/** The longest detail from the computer that a problem line shows. */
+private const val DETAIL_MAX = 160
 
 /**
  * The row for one tab: what it is called, what it runs, and whether it waits for the user. It
@@ -284,19 +322,24 @@ private fun linkOf(r: Resources, host: Host, state: HostState?, access: Access):
         is RexClient.State.Down -> l.problem.takeIf { l.retryInMs == null || shows(it, l.failingMs) }
     } ?: return Link.Connecting
     // Rax connects again by itself once the phone has a network.
-    if (!access.online && (problem is Problem.Unreachable || problem is Problem.Closed)) {
+    if (!access.online && problem.isNetwork) {
         return Link.Offline(r.getString(R.string.problem_phone_offline), retryable = false)
     }
-    if (problem is Problem.Ssh && problem.reason == SshFailure.Reason.HostKeyChanged) return Link.Blocked(Need.HostKey)
-    return Link.Offline(problemText(r, problem, host.tailnet, access.tailscaleApp, host.sshSignIn))
+    if (problem is Problem.Ssh && problem.reason == SshFailure.Reason.HostKeyChanged) {
+        return Link.Blocked(if (problem.jump) Need.JumpHostKey else Need.HostKey)
+    }
+    return Link.Offline(problemText(r, problem, host, access.tailscaleApp))
 }
 
 /**
  * On a phone, a dropped connection or a failed attempt often passes within a few seconds, and the
  * next attempts follow soon, so such a problem shows only once it lasts [SHOW_PROBLEM_MS].
  */
-private fun shows(problem: Problem, failingMs: Long): Boolean =
-    failingMs >= SHOW_PROBLEM_MS || (problem !is Problem.Unreachable && problem !is Problem.Closed)
+private fun shows(problem: Problem, failingMs: Long): Boolean = failingMs >= SHOW_PROBLEM_MS || !problem.isNetwork
+
+/** Whether the network caused [this], so that it can pass by itself. */
+private val Problem.isNetwork: Boolean
+    get() = this is Problem.Unreachable || this is Problem.Closed || (this is Problem.Ssh && reason.network)
 
 private const val SHOW_PROBLEM_MS = 3_000L
 
@@ -319,7 +362,7 @@ fun hostLink(r: Resources, host: Host, state: HostState?, access: Access): Link 
             is TailnetStatus.Running -> linkOf(r, host, state, access)
         }
         // A name that was not looked up yet shows as connecting until the lookup tells.
-        !access.localNetwork && (LocalNetwork.covers(endpoint.host) ?: access.localNames[endpoint.host] ?: false) ->
+        !access.localNetwork && host.firstHop(endpoint).let { h -> LocalNetwork.covers(h) ?: access.localNames[h] ?: false } ->
             Link.Blocked(Need.LocalNetwork)
         else -> linkOf(r, host, state, access)
     }

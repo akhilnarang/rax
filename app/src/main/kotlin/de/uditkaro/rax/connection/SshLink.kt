@@ -1,12 +1,15 @@
 package de.uditkaro.rax.connection
 
 import de.uditkaro.rax.rex.RexEndpoint
+import de.uditkaro.rax.rex.SshFailure
 import de.uditkaro.rax.tailnet.SshAttempt
 import de.uditkaro.rax.tailnet.SshConnection
+import de.uditkaro.rax.tailnet.SshJump
 import de.uditkaro.rax.tailnet.SshLogin
 import de.uditkaro.rax.tailnet.sshClientBuilder
 import java.io.IOException
 import java.net.InetAddress
+import java.net.UnknownHostException
 import okhttp3.OkHttpClient
 
 /**
@@ -17,6 +20,9 @@ import okhttp3.OkHttpClient
  *
  * [login] reads what to sign in with when it is needed, so a changed password applies at the next
  * sign-in. A computer Rax has not seen gets its host key saved through [onHostKey].
+ *
+ * With a [jump] host, Rax signs in to it first and reaches the computer through it, as `ssh -J`
+ * does. The jump host then looks up the computer's name, and [viaTailnet] applies to the jump host.
  */
 class SshLink(
     private val target: RexEndpoint.SshTarget,
@@ -25,7 +31,11 @@ class SshLink(
     private val resolve: (String) -> List<InetAddress>,
     private val login: () -> SshLogin,
     private val onHostKey: (String) -> Unit,
+    private val jump: Jump? = null,
 ) {
+    /** A jump host, what to sign in to it with, and where its host key goes the first time. */
+    class Jump(val target: RexEndpoint.SshTarget, val login: () -> SshLogin, val onHostKey: (String) -> Unit)
+
     private val lock = Any()
 
     @Volatile private var connection: SshConnection? = null
@@ -40,9 +50,16 @@ class SshLink(
     private fun connection(attempt: SshAttempt): SshConnection = synchronized(lock) {
         if (closed) throw IOException("closed")
         connection?.takeIf { !it.closed }?.let { return it }
-        val addresses = if (viaTailnet) target.host else resolve(target.host).joinToString(" ") { it.hostAddress.orEmpty() }
         val l = login()
-        val c = attempt.connect(addresses, target.port, viaTailnet, l, CONNECT_TIMEOUT_MS)
+        val c = if (jump == null) {
+            attempt.connect(addresses(target.host, isJump = false), target.port, viaTailnet, l, CONNECT_TIMEOUT_MS)
+        } else {
+            val jl = jump.login()
+            val via = SshJump(addresses(jump.target.host, isJump = true), jump.target.port, jl)
+            attempt.connect(target.host, target.port, viaTailnet, l, CONNECT_TIMEOUT_MS, via).also { c ->
+                if (jl.hostKey == null) c.jumpHostKey?.let(jump.onHostKey)
+            }
+        }
         if (l.hostKey == null) onHostKey(c.hostKey)
         if (closed) {
             c.close()
@@ -50,6 +67,17 @@ class SshLink(
         }
         connection = c
         c
+    }
+
+    /** The addresses to dial for [host]: its name for the node to look up, or its IP addresses. */
+    private fun addresses(host: String, isJump: Boolean): String {
+        if (viaTailnet) return host
+        val found = try {
+            resolve(host)
+        } catch (e: UnknownHostException) {
+            throw SshFailure(SshFailure.Reason.NoName, host, jump = isJump).apply { initCause(e) }
+        }
+        return found.joinToString(" ") { it.hostAddress.orEmpty() }
     }
 
     /** Ends the SSH connection and every stream on it, for a host that was removed or changed. */

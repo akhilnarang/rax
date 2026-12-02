@@ -1,5 +1,6 @@
 package de.uditkaro.rax.ui.hosts
 
+import de.uditkaro.rax.R
 import de.uditkaro.rax.rex.RexEndpoint
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -47,5 +48,23 @@ class HostAddressTest {
         assertNull(pairingAddress("mailto://x"))
         assertEquals("kuro", rexDeviceName(defaultName("kuro-rex.tail1234.ts.net")))
         assertEquals("rex", rexDeviceName("rex"))
+    }
+
+    @Test
+    fun aComputerTypedWithItsPortOrUserFillsTheFields() {
+        val fields = SshFields(RexEndpoint.SshTarget("alice", "oldbox", 22, null))
+        assertTrue(fields.split("192.168.1.5:2222"))
+        assertEquals("192.168.1.5" to "2222", fields.host to fields.port)
+        assertEquals("alice", fields.user)
+        assertNull(fields.problem(tailnet = false))
+
+        assertTrue(fields.split("bob@newbox"))
+        assertEquals("bob" to "newbox", fields.user to fields.host)
+
+        // An IPv6 address stays as typed, and a port that is not a number is not taken.
+        assertFalse(fields.split("fd00::5"))
+        fields.host = "devbox:ssh"
+        assertFalse(fields.split(fields.host))
+        assertEquals(R.string.host_invalid_ssh_computer, fields.problem(tailnet = false))
     }
 }

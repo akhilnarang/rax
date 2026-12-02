@@ -47,6 +47,12 @@ library of the app, because an app can load only one gomobile library.
   that Kotlin looked up otherwise. The phone's key stays in Android's keystore,
   so Go asks Kotlin to sign (`SSHSigner`). A connection sends a keepalive every
   15 s, ends after 3 go unanswered, and closes 10 s after its last stream.
+  `ConnectSSHJump` signs in to a jump host first and reaches the computer
+  through a `direct-tcpip` channel, as `ssh -J` does, so the jump host looks up
+  the computer's name. Errors start with a word that says why (`timeout`,
+  `refused`, `auth`, `method`, `interactive`, `hostkey`, `forward`, `blocked`,
+  `norex`, `rex`, `ssh`), after `jump: ` when the jump host failed, and
+  `sshFailure` in `Ssh.kt` turns them into an `SshFailure`.
 - Login: the node requests a login URL by itself when it needs one (first start,
   after `logout()`, or after key expiry). `status` shows the URL as `NeedsLogin`.
   Keys are in `noBackupFilesDir/tailnet`, so the user logs in once and a backup
