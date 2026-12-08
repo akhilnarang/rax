@@ -1,0 +1,10 @@
+<!-- Delta, traced from the Delta logo -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M11.425,2.394 C11.63,2.037 12.01,1.818 12.421,1.818 C12.832,1.818 13.213,2.037 13.418,2.394 L23.846,20.455 C24.051,20.811 24.051,21.25 23.846,21.606 C23.64,21.963 23.261,22.182 22.849,22.182 L6.411,22.182 C5.999,22.182 5.619,21.963 5.413,21.606 C5.208,21.25 5.208,20.811 5.413,20.455 L12.421,8.318 L18.217,18.356 L11.043,18.356 L12.028,16.649 L15.26,16.649 L12.421,11.732 L7.374,20.475 L21.886,20.475 L12.421,4.081 L1.971,22.182 L0,22.182 Z" />
+</vector>

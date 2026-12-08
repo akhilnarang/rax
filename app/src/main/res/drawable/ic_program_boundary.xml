@@ -1,0 +1,10 @@
+<!-- Boundary, from HashiCorp's Flight icons (MPL 2.0) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M5.28,24 L5.28,22.14 L9.14,22.14 L9.14,20.99 L7.27,20.99 L7.27,19.12 L16.1,19.12 L12,12 L16.1,4.88 L7.05,4.88 L7.05,14.75 L2.18,14.75 L2.18,0 L18.94,0 L21.73,4.86 L17.62,12 L21.82,19.29 L19.11,24 Z M2.18,22.13 L4.05,22.13 L4.05,24 L2.18,24 Z M6.03,19.12 L6.03,20.99 L4.17,20.99 L4.17,19.12 Z" />
+</vector>

@@ -1,0 +1,10 @@
+<!-- Porter, traced from the Porter logo -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M0,0 L4.8,0 L4.8,4.8 L19.2,4.8 L19.2,0 L24,0 L24,4.8 L19.2,4.8 L19.2,19.2 L24,19.2 L24,24 L19.2,24 L19.2,19.2 L4.8,19.2 L4.8,24 L0,24 L0,19.2 L4.8,19.2 L4.8,4.8 L0,4.8 Z M9.6,9.6 L9.6,14.4 L14.4,14.4 L14.4,9.6 Z M6.9,6.9 L6.9,7.5 L7.5,7.5 L7.5,6.9 Z M11.7,6.9 L11.7,7.5 L12.3,7.5 L12.3,6.9 Z M16.5,6.9 L16.5,7.5 L17.1,7.5 L17.1,6.9 Z M6.9,11.7 L6.9,12.3 L7.5,12.3 L7.5,11.7 Z M16.5,11.7 L16.5,12.3 L17.1,12.3 L17.1,11.7 Z M6.9,16.5 L6.9,17.1 L7.5,17.1 L7.5,16.5 Z M11.7,16.5 L11.7,17.1 L12.3,17.1 L12.3,16.5 Z M16.5,16.5 L16.5,17.1 L17.1,17.1 L17.1,16.5 Z M2.1,2.1 L2.1,2.7 L2.7,2.7 L2.7,2.1 Z M2.1,21.3 L2.1,21.9 L2.7,21.9 L2.7,21.3 Z M21.3,2.1 L21.3,2.7 L21.9,2.7 L21.9,2.1 Z M21.3,21.3 L21.3,21.9 L21.9,21.9 L21.9,21.3 Z" />
+</vector>

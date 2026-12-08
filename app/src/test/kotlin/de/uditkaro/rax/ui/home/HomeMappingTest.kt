@@ -11,6 +11,8 @@ import de.uditkaro.rax.rex.BlockFacts
 import de.uditkaro.rax.rex.BlockView
 import de.uditkaro.rax.rex.HostState
 import de.uditkaro.rax.rex.LayerView
+import de.uditkaro.rax.rex.ProcessInfo
+import de.uditkaro.rax.rex.ProcessReport
 import de.uditkaro.rax.rex.Problem
 import de.uditkaro.rax.rex.ProgramRecord
 import de.uditkaro.rax.rex.RexClient
@@ -221,5 +223,54 @@ class HomeMappingTest {
         assertEquals(emptyList<SessionGroup>(), buildHome(r, listOf(lan), mapOf("a" to down), access).hosts.single().sessions)
         val back = buildHome(r, listOf(lan), mapOf("a" to online.copy(sessions = sessions)), access).hosts.single()
         assertEquals(listOf("s1"), back.sessions.map { it.id })
+    }
+
+    private fun process(name: String, argv0: String = name, script: String? = null, path: String? = null) =
+        ProcessInfo(name = name, argv0 = argv0, script = script, path = path)
+
+    private val shell = process("zsh", argv0 = "-zsh")
+    private val login = process("login")
+
+    @Test
+    fun aPagerShowsTheLogoOfTheProgramThatStartedIt() {
+        val gitLog = ProcessReport(child = login, foreground = process("less"), ancestors = listOf(process("git"), shell, login))
+        assertEquals(R.drawable.ic_program_git, programIcon(null, gitLog))
+    }
+
+    @Test
+    fun theLogoSearchStopsAtTheShellTheCommandWasTypedIn() {
+        val inNixShell = ProcessReport(
+            child = login,
+            foreground = process("less"),
+            ancestors = listOf(process("bash"), process("nix-shell"), shell, login),
+        )
+        assertNull(programIcon(null, inNixShell))
+        assertEquals(R.drawable.ic_program_zsh, programIcon(null, ProcessReport(child = login, foreground = shell, ancestors = listOf(login))))
+    }
+
+    @Test
+    fun aProgramInAnInterpreterIsKnownByItsNameOrItsScript() {
+        val byTitle = ProcessReport(foreground = process("node", argv0 = "pi"))
+        assertEquals(R.drawable.ic_program_pi, programIcon(null, byTitle))
+        val byScript = ProcessReport(
+            foreground = process("node", script = "/opt/homebrew/lib/node_modules/@mariozechner/pi-coding-agent/dist/cli.js"),
+        )
+        assertEquals(R.drawable.ic_program_pi, programIcon(null, byScript))
+        assertEquals(R.drawable.ic_program_nodedotjs, programIcon(null, ProcessReport(foreground = process("node", script = "/srv/app.js"))))
+    }
+
+    @Test
+    fun anAgentsOwnIdComesBeforeItsProcess() {
+        assertEquals(R.drawable.ic_program_claude, programIcon("claude", ProcessReport(foreground = process("node"))))
+    }
+
+    @Test
+    fun aVersionAtTheEndOfANameStillMatches() {
+        assertEquals(R.drawable.ic_program_python, programIcon(null, ProcessReport(foreground = process("python3.12"))))
+    }
+
+    @Test
+    fun aPaneWithoutAForegroundProcessUsesItsProgram() {
+        assertEquals(R.drawable.ic_program_neovim, programIcon(null, ProcessReport(child = process("nvim"))))
     }
 }

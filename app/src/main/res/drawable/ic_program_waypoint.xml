@@ -1,0 +1,10 @@
+<!-- Waypoint, from HashiCorp's Flight icons (MPL 2.0) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M6,7.67 L11,16.33 L9,19.8 L0,4.2 L10,4.2 L15,12.87 L16,11.13 L12,4.2 L16,4.2 L20,11.13 L15,19.8 L8,7.67 Z M21,9.39 L18.01,4.2 L24,4.2 Z" />
+</vector>

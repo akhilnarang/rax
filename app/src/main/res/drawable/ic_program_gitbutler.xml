@@ -1,0 +1,10 @@
+<!-- GitButler, traced from the GitButler brand assets (CC0 1.0) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M0.61,24 L0.61,0 L11.98,10.51 L23.39,0 L23.39,24 L11.98,13.53 Z" />
+</vector>

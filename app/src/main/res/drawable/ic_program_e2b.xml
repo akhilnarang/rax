@@ -1,0 +1,10 @@
+<!-- E2B, traced from the E2B logo -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M24,1.26 L24,7.64 L6.76,7.64 C6.55,7.64 6.38,7.81 6.38,8.02 L6.38,8.42 C6.38,8.64 6.55,8.81 6.76,8.81 L24,8.81 L24,15.19 L6.76,15.19 C6.55,15.19 6.38,15.36 6.38,15.58 L6.38,15.98 C6.38,16.19 6.55,16.36 6.76,16.36 L24,16.36 L24,22.74 L4.08,22.74 C1.83,22.74 0,20.91 0,18.66 L0,5.34 C0,3.09 1.83,1.26 4.08,1.26 Z" />
+</vector>

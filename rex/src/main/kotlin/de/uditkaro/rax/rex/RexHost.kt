@@ -410,7 +410,13 @@ class RexHost(
             Fact.Process -> {
                 val read = runCatching { RexJson.decodeFromJsonElement<ProcessReport>(r) }.getOrNull()
                 updateFacts(m.blockId, m.sessionId) { f ->
-                    f.copy(process = if (changed) read?.copy(foreground = f.process?.foreground) ?: f.process else read)
+                    f.copy(
+                        process = if (changed) {
+                            read?.copy(foreground = f.process?.foreground, ancestors = f.process?.ancestors.orEmpty()) ?: f.process
+                        } else {
+                            read
+                        },
+                    )
                 }
             }
             Fact.Status -> {
@@ -527,8 +533,11 @@ class RexHost(
             "pwd_changed" -> onFactEvent(blockId, sessionId, Fact.Pwd) { it.copy(pwd = body.str("pwd")) }
             "process_changed" -> {
                 val fg = body["foreground"]?.let { runCatching { RexJson.decodeFromJsonElement<ProcessInfo>(it) }.getOrNull() }
+                val ancestors = (body["ancestors"] as? JsonArray).orEmpty().mapNotNull {
+                    runCatching { RexJson.decodeFromJsonElement<ProcessInfo>(it) }.getOrNull()
+                }
                 onFactEvent(blockId, sessionId, Fact.Process) { f ->
-                    f.copy(process = (f.process ?: ProcessReport()).copy(foreground = fg))
+                    f.copy(process = (f.process ?: ProcessReport()).copy(foreground = fg, ancestors = ancestors))
                 }
             }
             "program_status_changed" -> {

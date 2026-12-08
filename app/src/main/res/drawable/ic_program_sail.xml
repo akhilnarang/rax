@@ -1,0 +1,10 @@
+<!-- Sail, traced from the LakeSail project's logo -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M13.42,0 L13.42,16.8 L4.8,16.8 Z M21.6,21.61 L4.8,24 L0,19.22 L22.56,19.26 Z M16.08,4.81 C16.08,4.81 16.4,11.85 24,16.8 L16.08,16.8 Z" />
+</vector>

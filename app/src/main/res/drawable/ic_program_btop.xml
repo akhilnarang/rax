@@ -1,0 +1,10 @@
+<!-- btop, traced from the btop project's logo -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M4.65,0 L17.25,0 L17.25,4.8 L19.35,4.8 L19.35,9.6 L17.25,9.6 L17.25,14.4 L19.35,14.4 L19.35,19.2 L17.25,19.2 L17.25,24 L4.65,24 Z M8.85,4.8 L8.85,9.6 L15.15,9.6 L15.15,4.8 Z M8.85,14.4 L8.85,19.2 L15.15,19.2 L15.15,14.4 Z" />
+</vector>

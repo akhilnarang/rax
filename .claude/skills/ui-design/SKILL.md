@@ -65,14 +65,18 @@ spacing, touch targets and colours stay the same everywhere. Icons are Material 
 drawables in `res/drawable`. Delete an icon when its last use goes.
 
 Program logos (`ic_program_*`) come from Simple Icons (CC0), and from Lobe Icons (MIT) for AI
-tools that Simple Icons lacks, such as Codex. `tools/program-icons.py` converts both. A logo
-neither set has is traced to one colour from the project's own logo file (jj, yazi, mise), or drawn
-for Rax (Crush, kakoune). Programs that have no logo but do one clear thing, such as `sleep`,
-`caffeinate`, `top` and log viewers, get a Material Symbol or a drawn symbol. Rex.app has its own
-logo set, which serves as the reference for which programs get a logo and how each looks, but those
-files belong to Superlogical and are not copied.
-`programIcon` in `HomeMapping.kt` picks a logo from the agent's ID or the process names. A program
-without a logo gets the terminal icon if it is a shell, else its first letter.
+tools that Simple Icons lacks, such as Codex. `tools/program-icons.py` converts both. Boundary and
+Waypoint come from HashiCorp's Flight icons (MPL 2.0). A logo none of these has is traced to one
+colour from the project's own logo file (jj, yazi, Heroku, k9s), or drawn for Rax (Crush, kakoune,
+nano). Programs that have no logo but do one clear thing, such as `sleep`, `caffeinate`, `top`,
+`man` and log viewers, get a Material Symbol or a drawn symbol. Rex.app has its own logo set, which
+serves as the reference for which programs get a logo, the names each one matches and how each
+looks, but those files belong to Superlogical and are not copied. Its logo names are in
+`Contents/Resources/SuperBlockIcons_SuperBlockIcons.bundle`, which `xcrun assetutil --info` lists.
+`programIcon` in `HomeMapping.kt` picks a logo from the agent's ID, then the foreground process's
+names and script path, then the processes that started it, up to the shell the command was typed
+in, so `git log` shows git's logo and not its pager's. A program without a logo gets the terminal
+icon if it is a shell, else its first letter.
 
 As in Rex, each logo sits on its own coloured tile, 1.3 times as wide as it is tall. The tile is
 mostly the brand's colour from Simple Icons or Lobe Icons, with the logo in white, or near black on

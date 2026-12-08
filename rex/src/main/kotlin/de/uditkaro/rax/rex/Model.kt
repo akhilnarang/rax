@@ -130,6 +130,8 @@ data class ProcessInfo(
     val name: String? = null,
     val argv0: String? = null,
     val script: String? = null,
+    /** The executable's absolute path, with symlinks resolved. */
+    val path: String? = null,
     val cwd: String? = null,
 ) {
     /** The name Rex suggests for labelling a process: the script, else argv0, else the executable. */
@@ -142,6 +144,8 @@ data class ProcessInfo(
 data class ProcessReport(
     val child: ProcessInfo? = null,
     val foreground: ProcessInfo? = null,
+    /** The processes between [foreground] and [child], nearest first and ending with [child]. */
+    val ancestors: List<ProcessInfo> = emptyList(),
     val home: String? = null,
 )
 

@@ -9,6 +9,7 @@ import de.uditkaro.rax.data.SshSignIn
 import de.uditkaro.rax.rex.BlockFacts
 import de.uditkaro.rax.rex.HostState
 import de.uditkaro.rax.rex.ProcessInfo
+import de.uditkaro.rax.rex.ProcessReport
 import de.uditkaro.rax.rex.Problem
 import de.uditkaro.rax.rex.ProgramRecord
 import de.uditkaro.rax.rex.RexClient
@@ -48,123 +49,258 @@ private val appNames = mapOf(
 /** The name people know a program by, for the IDs programs report about themselves. */
 fun appName(id: String): String = appNames[id.lowercase()] ?: id
 
-private val programIcons = mapOf(
-    "claude" to R.drawable.ic_program_claude, "claude-code" to R.drawable.ic_program_claude,
-    "codex" to R.drawable.ic_program_codex, "amp" to R.drawable.ic_program_amp, "goose" to R.drawable.ic_program_goose,
-    "kiro" to R.drawable.ic_program_kiro, "kiro-cli" to R.drawable.ic_program_kiro,
-    "gemini" to R.drawable.ic_program_googlegemini, "copilot" to R.drawable.ic_program_githubcopilot,
-    "cursor" to R.drawable.ic_program_cursor, "cursor-agent" to R.drawable.ic_program_cursor,
-    "opencode" to R.drawable.ic_program_opencode, "qwen" to R.drawable.ic_program_qwen,
-    "cline" to R.drawable.ic_program_cline, "windsurf" to R.drawable.ic_program_windsurf,
-    "droid" to R.drawable.ic_program_droid, "crush" to R.drawable.ic_program_crush,
-    "grok" to R.drawable.ic_program_grok, "grok-build" to R.drawable.ic_program_grok,
-    "junie" to R.drawable.ic_program_junie, "hermes" to R.drawable.ic_program_hermesagent,
-    "kimi" to R.drawable.ic_program_kimi, "vibe" to R.drawable.ic_program_mistralai, "vibe-rs" to R.drawable.ic_program_mistralai,
-    "mastra" to R.drawable.ic_program_mastra, "mastracode" to R.drawable.ic_program_mastra,
-    "openclaw" to R.drawable.ic_program_openclaw, "devin" to R.drawable.ic_program_devin,
-    "antigravity" to R.drawable.ic_program_antigravity,
-    "llama" to R.drawable.ic_program_llamacpp, "llama-cli" to R.drawable.ic_program_llamacpp,
-    "llama-server" to R.drawable.ic_program_llamacpp,
-    "hf" to R.drawable.ic_program_huggingface, "huggingface-cli" to R.drawable.ic_program_huggingface,
-    "nvim" to R.drawable.ic_program_neovim, "vim" to R.drawable.ic_program_vim, "vi" to R.drawable.ic_program_vim,
-    "emacs" to R.drawable.ic_program_gnuemacs, "emacsclient" to R.drawable.ic_program_gnuemacs,
-    "hx" to R.drawable.ic_program_helix, "helix" to R.drawable.ic_program_helix,
-    "micro" to R.drawable.ic_program_microeditor, "kak" to R.drawable.ic_program_kakoune,
-    "subl" to R.drawable.ic_program_sublimetext,
-    "zsh" to R.drawable.ic_program_zsh, "bash" to R.drawable.ic_program_gnubash,
-    "fish" to R.drawable.ic_program_fishshell, "nu" to R.drawable.ic_program_nushell,
-    "git" to R.drawable.ic_program_git, "gh" to R.drawable.ic_program_github,
-    "glab" to R.drawable.ic_program_gitlab, "glab-tui" to R.drawable.ic_program_gitlab,
-    "jj" to R.drawable.ic_program_jj, "jjui" to R.drawable.ic_program_jj,
-    "lazygit" to R.drawable.ic_program_git_changes, "gitui" to R.drawable.ic_program_git_changes,
-    "tuicr" to R.drawable.ic_program_git_changes,
-    "docker" to R.drawable.ic_program_docker, "docker-compose" to R.drawable.ic_program_docker,
-    "lazydocker" to R.drawable.ic_program_docker, "podman" to R.drawable.ic_program_podman,
-    "orb" to R.drawable.ic_program_orbstack, "orbctl" to R.drawable.ic_program_orbstack,
-    "kubectl" to R.drawable.ic_program_kubernetes, "kubectx" to R.drawable.ic_program_kubernetes,
-    "kubens" to R.drawable.ic_program_kubernetes, "tilt" to R.drawable.ic_program_tilt,
-    "helm" to R.drawable.ic_program_helm, "terraform" to R.drawable.ic_program_terraform,
-    "packer" to R.drawable.ic_program_packer, "vault" to R.drawable.ic_program_vault,
-    "consul" to R.drawable.ic_program_consul, "nomad" to R.drawable.ic_program_nomad,
-    "vagrant" to R.drawable.ic_program_vagrant,
-    "ansible" to R.drawable.ic_program_ansible, "ansible-playbook" to R.drawable.ic_program_ansible,
-    "az" to R.drawable.ic_program_azure, "wrangler" to R.drawable.ic_program_cloudflare,
-    "cloudflared" to R.drawable.ic_program_cloudflare, "vercel" to R.drawable.ic_program_vercel,
-    "railway" to R.drawable.ic_program_railway, "render" to R.drawable.ic_program_render,
-    "modal" to R.drawable.ic_program_modal, "coder" to R.drawable.ic_program_coder,
-    "shopify" to R.drawable.ic_program_shopify, "stripe" to R.drawable.ic_program_stripe,
-    "sanity" to R.drawable.ic_program_sanity, "snow" to R.drawable.ic_program_snowflake,
-    "snowsql" to R.drawable.ic_program_snowflake, "datadog-ci" to R.drawable.ic_program_datadog,
-    "datadog-agent" to R.drawable.ic_program_datadog, "tailscale" to R.drawable.ic_program_tailscale,
-    "buildkite-agent" to R.drawable.ic_program_buildkite, "bk" to R.drawable.ic_program_buildkite,
-    "nix" to R.drawable.ic_program_nixos, "nix-shell" to R.drawable.ic_program_nixos,
-    "nix-build" to R.drawable.ic_program_nixos, "nix-env" to R.drawable.ic_program_nixos,
-    "nix-store" to R.drawable.ic_program_nixos, "nh" to R.drawable.ic_program_nixos, "nom" to R.drawable.ic_program_nixos,
-    "nixos-rebuild" to R.drawable.ic_program_nixos, "brew" to R.drawable.ic_program_homebrew,
-    "mise" to R.drawable.ic_program_mise, "pixi" to R.drawable.ic_program_pixi,
-    "python" to R.drawable.ic_program_python, "ipython" to R.drawable.ic_program_python, "pip" to R.drawable.ic_program_python,
-    "uv" to R.drawable.ic_program_uv, "uvx" to R.drawable.ic_program_uv, "pytest" to R.drawable.ic_program_pytest,
-    "jupyter" to R.drawable.ic_program_jupyter, "jupyter-lab" to R.drawable.ic_program_jupyter,
-    "jupyter-console" to R.drawable.ic_program_jupyter,
-    "node" to R.drawable.ic_program_nodedotjs, "npm" to R.drawable.ic_program_npm, "npx" to R.drawable.ic_program_npm,
-    "pnpm" to R.drawable.ic_program_pnpm, "yarn" to R.drawable.ic_program_yarn,
-    "bun" to R.drawable.ic_program_bun, "bunx" to R.drawable.ic_program_bun, "deno" to R.drawable.ic_program_deno,
-    "tsc" to R.drawable.ic_program_typescript, "vite" to R.drawable.ic_program_vite,
-    "vitest" to R.drawable.ic_program_vitest, "jest" to R.drawable.ic_program_jest,
-    "turbo" to R.drawable.ic_program_turborepo, "moon" to R.drawable.ic_program_moonrepo,
-    "expo" to R.drawable.ic_program_expo,
-    "cargo" to R.drawable.ic_program_rust, "rustc" to R.drawable.ic_program_rust, "rustup" to R.drawable.ic_program_rust,
-    "go" to R.drawable.ic_program_go, "swift" to R.drawable.ic_program_swift, "xcodebuild" to R.drawable.ic_program_xcode,
-    "zig" to R.drawable.ic_program_zig, "ruby" to R.drawable.ic_program_ruby, "irb" to R.drawable.ic_program_ruby,
-    "bundle" to R.drawable.ic_program_ruby, "php" to R.drawable.ic_program_php,
-    "elixir" to R.drawable.ic_program_elixir, "iex" to R.drawable.ic_program_elixir, "mix" to R.drawable.ic_program_elixir,
-    "dart" to R.drawable.ic_program_dart, "pub" to R.drawable.ic_program_dart,
-    "flutter" to R.drawable.ic_program_flutter, "fvm" to R.drawable.ic_program_flutter, "julia" to R.drawable.ic_program_julia,
-    "lua" to R.drawable.ic_program_lua, "luajit" to R.drawable.ic_program_lua,
-    "kotlin" to R.drawable.ic_program_kotlin, "kotlinc" to R.drawable.ic_program_kotlin,
-    "gradle" to R.drawable.ic_program_gradle, "gradlew" to R.drawable.ic_program_gradle,
-    "adb" to R.drawable.ic_program_android, "emulator" to R.drawable.ic_program_android,
-    "sdkmanager" to R.drawable.ic_program_android, "avdmanager" to R.drawable.ic_program_android,
-    "dotnet" to R.drawable.ic_program_dotnet,
-    "bazel" to R.drawable.ic_program_bazel, "bazelisk" to R.drawable.ic_program_bazel, "cmake" to R.drawable.ic_program_cmake,
-    "clang" to R.drawable.ic_program_llvm, "clang++" to R.drawable.ic_program_llvm, "clang-cpp" to R.drawable.ic_program_llvm,
-    "clang-cl" to R.drawable.ic_program_llvm, "clangd" to R.drawable.ic_program_llvm, "lldb" to R.drawable.ic_program_llvm,
-    "gcc" to R.drawable.ic_program_gnu, "g++" to R.drawable.ic_program_gnu, "make" to R.drawable.ic_program_gnu,
-    "gmake" to R.drawable.ic_program_gnu, "configure" to R.drawable.ic_program_gnu, "libtool" to R.drawable.ic_program_gnu,
-    "gdb" to R.drawable.ic_program_gnu,
-    "task" to R.drawable.ic_program_task, "caddy" to R.drawable.ic_program_caddy, "d2" to R.drawable.ic_program_d2,
-    "nextflow" to R.drawable.ic_program_nextflow,
-    "unrealeditor" to R.drawable.ic_program_unrealengine, "ue4editor" to R.drawable.ic_program_unrealengine,
-    "unrealbuildtool" to R.drawable.ic_program_unrealengine,
-    "psql" to R.drawable.ic_program_postgresql, "postgres" to R.drawable.ic_program_postgresql,
-    "pgcli" to R.drawable.ic_program_postgresql,
-    "mysql" to R.drawable.ic_program_mysql, "mycli" to R.drawable.ic_program_mysql,
-    "mongosh" to R.drawable.ic_program_mongodb, "mongod" to R.drawable.ic_program_mongodb,
-    "redis-cli" to R.drawable.ic_program_redis, "redis-server" to R.drawable.ic_program_redis,
-    "iredis" to R.drawable.ic_program_redis,
-    "sqlite" to R.drawable.ic_program_sqlite, "litecli" to R.drawable.ic_program_sqlite, "duckdb" to R.drawable.ic_program_duckdb,
-    "ollama" to R.drawable.ic_program_ollama, "nginx" to R.drawable.ic_program_nginx, "curl" to R.drawable.ic_program_curl,
-    "htop" to R.drawable.ic_program_htop, "top" to R.drawable.ic_program_top, "btop" to R.drawable.ic_program_top,
-    "btm" to R.drawable.ic_program_top, "gtop" to R.drawable.ic_program_top, "gotop" to R.drawable.ic_program_top,
-    "tmux" to R.drawable.ic_program_tmux, "tail" to R.drawable.ic_program_log, "lnav" to R.drawable.ic_program_log,
-    "bat" to R.drawable.ic_program_bat, "yazi" to R.drawable.ic_program_yazi, "rclone" to R.drawable.ic_program_rclone,
-    "proton-drive" to R.drawable.ic_program_protondrive,
-    "caffeinate" to R.drawable.ic_program_caffeinate, "sleep" to R.drawable.ic_program_sleep,
+/** Logos by the name a program runs as. A name with a version at the end also matches, so `python3.12` gets Python's. */
+private val programIcons: Map<String, Int> = buildMap {
+    fun logo(@DrawableRes icon: Int, vararg names: String) = names.forEach { put(it, icon) }
+
+    // Agents and AI tools
+    logo(R.drawable.ic_program_claude, "claude", "claude-code", "claude code")
+    logo(R.drawable.ic_program_codex, "codex")
+    logo(R.drawable.ic_program_googlegemini, "gemini")
+    logo(R.drawable.ic_program_githubcopilot, "copilot")
+    logo(R.drawable.ic_program_cursor, "cursor", "cursor-agent", "agent")
+    logo(R.drawable.ic_program_opencode, "opencode")
+    logo(R.drawable.ic_program_amp, "amp")
+    logo(R.drawable.ic_program_goose, "goose")
+    logo(R.drawable.ic_program_crush, "crush")
+    logo(R.drawable.ic_program_droid, "droid")
+    logo(R.drawable.ic_program_devin, "devin")
+    logo(R.drawable.ic_program_junie, "junie")
+    logo(R.drawable.ic_program_kimi, "kimi")
+    logo(R.drawable.ic_program_hermesagent, "hermes")
+    logo(R.drawable.ic_program_openclaw, "openclaw")
+    logo(R.drawable.ic_program_mastra, "mastra", "mastracode")
+    logo(R.drawable.ic_program_grok, "grok", "grok-build")
+    logo(R.drawable.ic_program_kiro, "kiro", "kiro-cli")
+    logo(R.drawable.ic_program_antigravity, "antigravity", "agy")
+    logo(R.drawable.ic_program_mistralai, "vibe", "vibe cli", "vibe-rs")
+    logo(R.drawable.ic_program_poolside, "pool")
+    logo(R.drawable.ic_program_pi, "pi")
+    logo(R.drawable.ic_program_omp, "omp")
+    logo(R.drawable.ic_program_meta, "muse")
+    logo(R.drawable.ic_program_prime_agent, "prime-agent")
+    logo(R.drawable.ic_program_ibm_bob, "bob")
+    logo(R.drawable.ic_program_omnigent, "omnigent")
+    logo(R.drawable.ic_program_aside, "aside")
+    logo(R.drawable.ic_program_sofka, "sofka")
+    logo(R.drawable.ic_program_maki, "maki")
+    logo(R.drawable.ic_program_vakna, "vakna")
+    logo(R.drawable.ic_program_opscope, "opscope")
+    logo(R.drawable.ic_program_minimal, "min", "mip")
+    logo(R.drawable.ic_program_foundation_models, "fm")
+    logo(R.drawable.ic_program_tessl, "tessl")
+    logo(R.drawable.ic_program_cua, "cua", "lume")
+    logo(R.drawable.ic_program_e2b, "e2b")
+    logo(R.drawable.ic_program_daytona, "daytona", "daytona-v0")
+    logo(R.drawable.ic_program_qwen, "qwen")
+    logo(R.drawable.ic_program_cline, "cline")
+    logo(R.drawable.ic_program_windsurf, "windsurf")
+    logo(R.drawable.ic_program_llamacpp, "llama", "llama-cli", "llama-server", "llama-cpp")
+    logo(R.drawable.ic_program_huggingface, "hf", "huggingface-cli")
+    logo(R.drawable.ic_program_ollama, "ollama")
+
+    // Editors and shells
+    logo(R.drawable.ic_program_neovim, "nvim", "neovim")
+    logo(R.drawable.ic_program_vim, "vim", "vi")
+    logo(R.drawable.ic_program_gnuemacs, "emacs", "emacsclient")
+    logo(R.drawable.ic_program_helix, "hx", "helix")
+    logo(R.drawable.ic_program_microeditor, "micro")
+    logo(R.drawable.ic_program_kakoune, "kak", "kakoune")
+    logo(R.drawable.ic_program_sublimetext, "subl", "sublime")
+    logo(R.drawable.ic_program_nano, "nano")
+    logo(R.drawable.ic_program_zsh, "zsh")
+    logo(R.drawable.ic_program_gnubash, "bash")
+    logo(R.drawable.ic_program_fishshell, "fish")
+    logo(R.drawable.ic_program_nushell, "nu", "nushell")
+
+    // Version control
+    logo(R.drawable.ic_program_git, "git")
+    logo(R.drawable.ic_program_github, "gh")
+    logo(R.drawable.ic_program_gitlab, "gitlab", "glab", "glab-tui", "duo")
+    logo(R.drawable.ic_program_jj, "jj", "jjui")
+    logo(R.drawable.ic_program_git_changes, "lazygit", "gitui", "tuicr")
+    logo(R.drawable.ic_program_gitbutler, "but")
+    logo(R.drawable.ic_program_hunk, "hunk")
+
+    // Containers, clouds and services
+    logo(R.drawable.ic_program_docker, "docker", "docker-compose", "sbx")
+    logo(R.drawable.ic_program_container, "lazydocker")
+    logo(R.drawable.ic_program_apple, "container")
+    logo(R.drawable.ic_program_podman, "podman")
+    logo(R.drawable.ic_program_orbstack, "orbstack", "orb", "orbctl")
+    logo(R.drawable.ic_program_tart, "tart")
+    logo(R.drawable.ic_program_kubernetes, "kubectl", "kubectx", "kubens")
+    logo(R.drawable.ic_program_k9s, "k9s")
+    logo(R.drawable.ic_program_tilt, "tilt")
+    logo(R.drawable.ic_program_helm, "helm")
+    logo(R.drawable.ic_program_terraform, "terraform")
+    logo(R.drawable.ic_program_packer, "packer")
+    logo(R.drawable.ic_program_vault, "vault")
+    logo(R.drawable.ic_program_consul, "consul")
+    logo(R.drawable.ic_program_nomad, "nomad")
+    logo(R.drawable.ic_program_vagrant, "vagrant")
+    logo(R.drawable.ic_program_boundary, "boundary")
+    logo(R.drawable.ic_program_waypoint, "waypoint")
+    logo(R.drawable.ic_program_ansible, "ansible", "ansible-playbook")
+    logo(R.drawable.ic_program_pulumi, "pulumi")
+    logo(R.drawable.ic_program_azure, "az")
+    logo(R.drawable.ic_program_cloudflare, "wrangler", "cloudflared")
+    logo(R.drawable.ic_program_vercel, "vercel", "vc")
+    logo(R.drawable.ic_program_netlify, "netlify", "netlify-cli")
+    logo(R.drawable.ic_program_heroku, "heroku")
+    logo(R.drawable.ic_program_railway, "railway")
+    logo(R.drawable.ic_program_render, "render")
+    logo(R.drawable.ic_program_modal, "modal")
+    logo(R.drawable.ic_program_coder, "coder")
+    logo(R.drawable.ic_program_depot, "depot")
+    logo(R.drawable.ic_program_porter, "porter")
+    logo(R.drawable.ic_program_buildpacks, "pack")
+    logo(R.drawable.ic_program_oxide, "oxide")
+    logo(R.drawable.ic_program_planetscale, "planetscale", "pscale")
+    logo(R.drawable.ic_program_shopify, "shopify")
+    logo(R.drawable.ic_program_stripe, "stripe")
+    logo(R.drawable.ic_program_sanity, "sanity")
+    logo(R.drawable.ic_program_snowflake, "snowflake", "snow", "snowsql")
+    logo(R.drawable.ic_program_datadog, "datadog", "datadog-ci", "datadog-agent", "pup")
+    logo(R.drawable.ic_program_tailscale, "tailscale")
+    logo(R.drawable.ic_program_buildkite, "buildkite", "buildkite-agent", "bk")
+    logo(R.drawable.ic_program_notion, "notion", "ntn")
+    logo(R.drawable.ic_program_homey, "homey")
+    logo(R.drawable.ic_program_protonpass, "pass-cli")
+    logo(R.drawable.ic_program_protondrive, "proton-drive")
+
+    // Package managers and toolchains
+    logo(R.drawable.ic_program_nixos, "nix", "nix-shell", "nix-build", "nix-env", "nix-store", "nh", "nom", "nixos-rebuild")
+    logo(R.drawable.ic_program_homebrew, "brew")
+    logo(R.drawable.ic_program_mise, "mise")
+    logo(R.drawable.ic_program_pixi, "pixi")
+    logo(R.drawable.ic_program_proto, "proto")
+    logo(R.drawable.ic_program_moonrepo, "moon")
+    logo(R.drawable.ic_program_mole, "mole", "mo")
+
+    // Languages and build tools
+    logo(R.drawable.ic_program_python, "python", "ipython", "pip")
+    logo(R.drawable.ic_program_uv, "uv", "uvx")
+    logo(R.drawable.ic_program_pytest, "pytest")
+    logo(R.drawable.ic_program_jupyter, "jupyter", "jupyter-lab", "jupyter-console", "jupyter-notebook", "jupyter-qtconsole")
+    logo(R.drawable.ic_program_nodedotjs, "node")
+    logo(R.drawable.ic_program_npm, "npm", "npx")
+    logo(R.drawable.ic_program_pnpm, "pnpm")
+    logo(R.drawable.ic_program_yarn, "yarn")
+    logo(R.drawable.ic_program_bun, "bun", "bunx")
+    logo(R.drawable.ic_program_deno, "deno")
+    logo(R.drawable.ic_program_typescript, "tsc")
+    logo(R.drawable.ic_program_vite, "vite")
+    logo(R.drawable.ic_program_vite_plus, "vp")
+    logo(R.drawable.ic_program_vitest, "vitest")
+    logo(R.drawable.ic_program_jest, "jest")
+    logo(R.drawable.ic_program_turborepo, "turborepo", "turbo")
+    logo(R.drawable.ic_program_expo, "expo")
+    logo(R.drawable.ic_program_rust, "cargo", "rustc", "rustup")
+    logo(R.drawable.ic_program_go, "go")
+    logo(R.drawable.ic_program_swift, "swift")
+    logo(R.drawable.ic_program_xcode, "xcode", "xcodebuild", "xcbuild")
+    logo(R.drawable.ic_program_zig, "zig", "maker")
+    logo(R.drawable.ic_program_ruby, "ruby", "irb", "bundle")
+    logo(R.drawable.ic_program_php, "php")
+    logo(R.drawable.ic_program_elixir, "elixir", "elixirc", "iex", "mix")
+    logo(R.drawable.ic_program_crystal, "crystal", "shards")
+    logo(R.drawable.ic_program_dart, "dart", "pub")
+    logo(R.drawable.ic_program_flutter, "flutter", "fvm")
+    logo(R.drawable.ic_program_julia, "julia")
+    logo(R.drawable.ic_program_lua, "lua", "luajit")
+    logo(R.drawable.ic_program_kotlin, "kotlin", "kotlinc", "kotlinc-jvm", "kotlinc-native", "kotlin-lsp")
+    logo(R.drawable.ic_program_gradle, "gradle", "gradlew")
+    logo(R.drawable.ic_program_android, "android", "adb", "emulator", "sdkmanager", "avdmanager")
+    logo(R.drawable.ic_program_dotnet, "dotnet")
+    logo(R.drawable.ic_program_bazel, "bazel", "bazelisk")
+    logo(R.drawable.ic_program_buck2, "buck", "buck2")
+    logo(R.drawable.ic_program_cmake, "cmake")
+    logo(R.drawable.ic_program_llvm, "clang", "clang++", "clang-cpp", "clang-cl", "clangd", "lldb")
+    logo(R.drawable.ic_program_gnu, "gcc", "g++", "cpp", "make", "gmake", "configure", "libtool", "gdb")
+    logo(R.drawable.ic_program_typst, "typst")
+    logo(R.drawable.ic_program_nanoc, "nanoc")
+    logo(R.drawable.ic_program_task, "task")
+    logo(R.drawable.ic_program_caddy, "caddy")
+    logo(R.drawable.ic_program_d2, "d2")
+    logo(R.drawable.ic_program_nextflow, "nextflow")
+    logo(R.drawable.ic_program_unrealengine, "unrealeditor", "ue4editor", "unrealbuildtool", "ue4")
+
+    // Databases
+    logo(R.drawable.ic_program_postgresql, "psql", "postgres")
+    logo(R.drawable.ic_program_mysql, "mysql")
+    logo(R.drawable.ic_program_mongodb, "mongosh", "mongod")
+    logo(R.drawable.ic_program_redis, "redis", "redis-cli", "redis-server")
+    logo(R.drawable.ic_program_sqlite, "sqlite")
+    logo(R.drawable.ic_program_duckdb, "duckdb")
+    logo(R.drawable.ic_program_sail, "sail")
+    logo(R.drawable.ic_program_dbcli, "pgcli", "mycli", "litecli", "mssql-cli", "iredis", "athenacli", "vcli")
+
+    // Other tools
+    logo(R.drawable.ic_program_nginx, "nginx")
+    logo(R.drawable.ic_program_curl, "curl")
+    logo(R.drawable.ic_program_htop, "htop")
+    logo(R.drawable.ic_program_btop, "btop")
+    logo(R.drawable.ic_program_top, "top", "btm", "gtop", "gotop")
+    logo(R.drawable.ic_program_tmux, "tmux")
+    logo(R.drawable.ic_program_log, "tail", "head", "pv", "lnav")
+    logo(R.drawable.ic_program_manual, "man")
+    logo(R.drawable.ic_program_bat, "bat")
+    logo(R.drawable.ic_program_fx, "fx")
+    logo(R.drawable.ic_program_charm, "charm", "glow", "vhs", "gum")
+    logo(R.drawable.ic_program_yazi, "yazi")
+    logo(R.drawable.ic_program_rclone, "rclone")
+    logo(R.drawable.ic_program_ladybird, "ladybird", "ladybird.py")
+    logo(R.drawable.ic_program_rex, "rex")
+    logo(R.drawable.ic_program_caffeinate, "caffeinate")
+    logo(R.drawable.ic_program_sleep, "sleep")
+}
+
+/** Logos for programs that run as a script in an interpreter or from inside an app, by the end of that path. */
+private val programPaths = listOf(
+    "pi-coding-agent/dist/cli.js" to R.drawable.ic_program_pi,
+    "pi-coding-agent/dist/bundle/cli.js" to R.drawable.ic_program_pi,
+    "copilot/npm-loader.js" to R.drawable.ic_program_githubcopilot,
+    "vibe/_bin/vibe-rs" to R.drawable.ic_program_mistralai,
+    "delta.app/contents/macos/delta" to R.drawable.ic_program_delta,
+    "delta trunk.app/contents/macos/delta" to R.drawable.ic_program_delta,
+    "delta.app/bin/delta" to R.drawable.ic_program_delta,
+    "delta-trunk.app/bin/delta-trunk" to R.drawable.ic_program_delta,
 )
 
 /**
- * The logo for a pane: the agent's own ID first, then the names of its process. A version at the
- * end of a name is ignored, so `python3.12` gets the Python logo.
+ * The logo for a pane: the agent's own ID first, then the foreground process, then the processes
+ * that started it, up to the shell the command was typed in. `git log` runs its pager as the
+ * foreground process, so the logo comes from git, the process that started the pager.
  */
 @DrawableRes
-fun programIcon(app: String?, process: ProcessInfo?): Int? {
-    val names = listOfNotNull(app, process?.label, process?.argv0?.removePrefix("-")?.substringAfterLast('/'), process?.name)
-    for (name in names.map { it.lowercase() }) {
-        programIcons[name]?.let { return it }
-        programIcons[name.trimEnd { it.isDigit() || it == '.' }]?.let { return it }
+fun programIcon(app: String?, process: ProcessReport?): Int? {
+    app?.let(::iconForName)?.let { return it }
+    val foreground = process?.foreground ?: return process?.child?.let(::iconFor)
+    iconFor(foreground)?.let { return it }
+    for (ancestor in process.ancestors) {
+        if (ancestor.isShell) break
+        iconFor(ancestor)?.let { return it }
     }
     return null
 }
+
+@DrawableRes
+private fun iconFor(process: ProcessInfo): Int? {
+    val paths = listOfNotNull(process.script, process.path).map { it.lowercase() }
+    programPaths.firstOrNull { (end, _) -> paths.any { it.endsWith("/$end") } }?.let { return it.second }
+    return listOfNotNull(process.label, process.argv0?.removePrefix("-")?.substringAfterLast('/'), process.name)
+        .firstNotNullOfOrNull(::iconForName)
+}
+
+@DrawableRes
+private fun iconForName(name: String): Int? {
+    val n = name.lowercase()
+    return programIcons[n] ?: programIcons[n.trimEnd { it.isDigit() || it == '.' }]
+}
+
+private val ProcessInfo.isShell: Boolean
+    get() = (argv0?.removePrefix("-")?.substringAfterLast('/') ?: name)?.lowercase() in shells || name?.lowercase() in shells
 
 fun shortPath(path: String?, home: String?): String? {
     if (path.isNullOrBlank()) return null
@@ -307,7 +443,7 @@ fun tabRow(
         detail = detail,
         program = kind,
         programName = agentName ?: program ?: title,
-        icon = programIcon(app, facts?.process?.foreground ?: facts?.process?.child),
+        icon = programIcon(app, facts?.process),
         waiting = waiting != null,
         waitingSince = waiting?.updatedAt?.let { runCatching { OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull() },
     )

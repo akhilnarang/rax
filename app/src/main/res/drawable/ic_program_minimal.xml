@@ -1,0 +1,10 @@
+<!-- Minimal, traced from the Minimal project's logo -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M5.2,5.93 L9.2,5.93 L14.8,14.02 L14.8,18.07 L10.8,18.07 L5.2,9.98 Z M14.4,5.93 L18.4,5.93 L24,14.02 L24,18.07 L20,18.07 L14.4,9.98 Z M1.6,18.07 L0,15.76 L0,11.71 L4,11.71 L5.6,14.02 L5.6,18.07 Z" />
+</vector>
