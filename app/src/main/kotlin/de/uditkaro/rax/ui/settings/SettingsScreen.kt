@@ -1,6 +1,7 @@
 package de.uditkaro.rax.ui.settings
 
 import android.text.format.Formatter
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -19,6 +20,7 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.uditkaro.rax.AppGraph
 import de.uditkaro.rax.BuildConfig
@@ -42,6 +44,8 @@ import de.uditkaro.rax.ui.components.RaxIcon
 import de.uditkaro.rax.ui.components.RowBase
 import de.uditkaro.rax.ui.components.SectionHeader
 
+private const val SOURCE_URL = "https://github.com/uditkarode/rax"
+
 @Composable
 fun SettingsScreen(graph: AppGraph, system: SystemActions, onBack: (() -> Unit)?, open: (Screen) -> Unit) {
     val settings by graph.settings.collectAsStateWithLifecycle()
@@ -55,6 +59,7 @@ fun SettingsScreen(graph: AppGraph, system: SystemActions, onBack: (() -> Unit)?
     val notificationsAllowed by graph.notifications.allowed.collectAsStateWithLifecycle()
     val update by graph.updater.state.collectAsStateWithLifecycle()
     val mono = rememberTerminalFontFamily(graph, s.fontId)
+    val context = LocalContext.current
 
     LargeTitleScreen(stringResource(R.string.settings_title), onBack) {
         if (update !is UpdateState.None) {
@@ -126,6 +131,14 @@ fun SettingsScreen(graph: AppGraph, system: SystemActions, onBack: (() -> Unit)?
                         Text(stringResource(R.string.settings_version), Modifier.weight(1f), style = RaxType.body, color = Rax.colors.text)
                         Text(BuildConfig.VERSION_NAME, style = RaxType.body, color = Rax.colors.textSecondary)
                     }
+                }
+                row {
+                    NavRow(
+                        stringResource(R.string.settings_source_code),
+                        { CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(context, SOURCE_URL.toUri()) },
+                        value = "GitHub",
+                        trailingIcon = R.drawable.ic_open_in_new,
+                    )
                 }
                 row { NavRow(stringResource(R.string.acknowledgements_title), { open(Screen.Acknowledgements) }) }
             }
