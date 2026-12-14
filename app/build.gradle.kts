@@ -37,6 +37,14 @@ android {
         }
     }
 
+    // `github` is the APK published on GitHub, which updates itself from GitHub's releases. `play`
+    // is the bundle for Google Play, which does not allow an app to update itself.
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("github") { dimension = "distribution" }
+        create("play") { dimension = "distribution" }
+    }
+
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"

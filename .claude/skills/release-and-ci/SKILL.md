@@ -8,7 +8,17 @@ description: How Rax is built, signed, versioned and published. Covers the relea
 ## Application IDs
 
 The release build is `de.uditkaro.rax`, and the debug build adds `.debug`, so both can be
-installed at once with separate data.
+installed at once with separate data. Both flavors use the same IDs.
+
+## Flavors
+
+- `github` is the APK that CI publishes on GitHub. It updates itself from GitHub's releases.
+- `play` is the bundle for Google Play. Play does not allow an app to update itself, and it
+  restricts `REQUEST_INSTALL_PACKAGES`, so this flavor has no updater.
+- The updater (`app/src/github/kotlin/.../update/`) and its permissions and receiver
+  (`app/src/github/AndroidManifest.xml`) are in the `github` source set. The `play` source set has
+  an `Updater` with the same API that offers no update, so code in `main` uses `graph.updater` in
+  both flavors. The `UpdateState` types the UI reads are in `main`.
 
 ## Signing
 
@@ -74,7 +84,8 @@ After any rule change, test a release build on a device: R8 problems show up onl
    `platforms;android-37.0`, with `.0`. It reads the NDK version from `gradle/libs.versions.toml`.
 2. It sets up JDK 21, Go from `tailnet/go/go.mod` and Zig at `minimum_zig_version` in
    `ghostty/native/build.zig.zon`, and restores Zig's cache for the Ghostty build. It writes the
-   signing key from the secrets and runs the unit tests and `assembleRelease`.
+   signing key from the secrets, runs the unit tests and `assembleGithubRelease`, and compiles
+   the `play` flavor so that a change in `main` cannot break it unnoticed.
 3. It publishes the APK as a prerelease tagged `preview-<run number>`, with the number padded to
    five digits (`preview-00012`), and the commit message as the notes. GitHub lists releases by
    the day of their commit, newest first, and within one day by tag name as text, so without the
@@ -83,8 +94,8 @@ After any rule change, test a release build on a device: R8 problems show up onl
 
 ## Updates
 
-- A release build checks GitHub's releases when it comes to the foreground, at most every 30
-  minutes (`update/Updater.kt`). The newest `preview-<n>` tag with an APK is an update when `n` is
+- A `github` release build checks GitHub's releases when it comes to the foreground, at most
+  every 30 minutes (`app/src/github/kotlin/.../update/Updater.kt`). The newest `preview-<n>` tag with an APK is an update when `n` is
   greater than the build's version code. Debug builds do not check, because their application ID
   differs and a preview would not replace them.
 - Installing streams the APK into a `PackageInstaller` session. The first time, Android asks the
@@ -97,10 +108,16 @@ After any rule change, test a release build on a device: R8 problems show up onl
 
 ## Google Play
 
-- Play does not allow an app to update itself, and it restricts `REQUEST_INSTALL_PACKAGES`. A
-  build for Play must leave out the updater and that permission.
+- Build the bundle with `./gradlew :app:bundlePlayRelease -Prax.versionCode=<n>
+  -Prax.versionName=<name>`. It is written to
+  `app/build/outputs/bundle/playRelease/app-play-release.aab`.
+- Each upload needs a higher versionCode than the one before. Use a number above the newest
+  preview's, so that a phone with a preview installed takes the Play build as an update, which works
+  when Play signs with the same key as the previews.
+- Keep code that installs or downloads APKs out of `main`. It belongs in the `github` source set.
 - Background alerts run a foreground service of type `specialUse`, with a subtype property in the
-  manifest. Play asks for a written reason for this type when the app is submitted.
+  manifest. Play asks for a written reason for this type and a link to a video of the feature when
+  the app is submitted.
 - `ACCESS_LOCAL_NETWORK` (Android 17) and `POST_NOTIFICATIONS` (Android 13) are runtime
   permissions. Rax asks for them when the user does something that needs them: saving a LAN host,
   or turning on background alerts. Before Android 13, notifications need no permission, and Rax

@@ -73,7 +73,8 @@ jobs:
 
       - name: Test and build
         run: >-
-          ./gradlew :rex:test :ghostty:testDebugUnitTest :app:testDebugUnitTest :app:assembleRelease
+          ./gradlew :rex:test :ghostty:testDebugUnitTest :app:testGithubDebugUnitTest :app:assembleGithubRelease
+          :app:compilePlayReleaseKotlin
           -Prax.versionCode="$VERSION_CODE" -Prax.versionName="$VERSION_NAME"
 
       - name: Publish the preview
@@ -81,7 +82,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           apk="Rax-$VERSION_NAME.apk"
-          cp app/build/outputs/apk/release/app-release.apk "$apk"
+          cp app/build/outputs/apk/github/release/app-github-release.apk "$apk"
           git log -1 --format=%B > notes.md
           # GitHub lists the releases of one day by tag name as text, so the number is padded.
           gh release create "preview-$(printf '%05d' "$VERSION_CODE")" "$apk" \

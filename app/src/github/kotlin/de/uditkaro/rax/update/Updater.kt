@@ -14,6 +14,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import de.uditkaro.rax.BuildConfig
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,29 +28,14 @@ import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
-/** A preview build on GitHub, numbered like the version code it carries. */
-data class Release(val number: Int, val apkUrl: String, val size: Long)
-
-sealed interface UpdateState {
-    data object None : UpdateState
-
-    /** [failed] says what went wrong the last time the user tried it. */
-    data class Available(val release: Release, val failed: Failure? = null) : UpdateState
-
-    data class Downloading(val release: Release, val progress: Float) : UpdateState
-
-    /** Downloaded, and Android installs it, after asking the user if it must. */
-    data class Installing(val release: Release) : UpdateState
-}
-
-enum class Failure { Download, Install }
-
 /**
  * Finds a newer preview on GitHub and installs it. Each push to main publishes a preview, signed
  * with the same key, whose number is its version code. Only release builds update themselves: a
  * debug build has another application ID, so a preview would not replace it.
  */
-class Updater(private val app: Application, private val http: OkHttpClient, private val scope: CoroutineScope) {
+class Updater(private val app: Application, private val scope: CoroutineScope) {
+    private val http = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
+
     private val _state = MutableStateFlow<UpdateState>(UpdateState.None)
     val state: StateFlow<UpdateState> = _state.asStateFlow()
 

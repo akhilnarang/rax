@@ -59,9 +59,12 @@ version in `tailnet/go/go.mod`, and Zig at `minimum_zig_version` in
 `ghostty/native/build.zig.zon`. The first build also builds the Go library and Ghostty.
 
 ```
-./gradlew :app:assembleDebug
-./gradlew :rex:test :ghostty:testDebugUnitTest :app:testDebugUnitTest
+./gradlew :app:assembleGithubDebug
+./gradlew :rex:test :ghostty:testDebugUnitTest :app:testGithubDebugUnitTest
 ```
+
+`:app` has two flavors: `github` is the APK published on GitHub, which updates itself from GitHub's
+releases, and `play` is the bundle for Google Play, without the updater. See `release-and-ci`.
 
 The debug build has the application ID `de.uditkaro.rax.debug`, so it installs next to a release
 build.
@@ -78,7 +81,7 @@ keyAlias=…
 keyPassword=…
 ```
 
-Without the file, `assembleRelease` signs with the debug key. CI writes it from repository secrets,
+Without the file, a release build signs with the debug key. CI writes it from repository secrets,
 see `release-and-ci`.
 
 After Rex updates, run `tools/rex-probe/rex-schema.sh check` to see whether its API changed, see

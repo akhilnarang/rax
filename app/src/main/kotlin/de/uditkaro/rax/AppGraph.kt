@@ -84,12 +84,8 @@ class AppGraph(val app: Application) {
         .pingInterval(25, TimeUnit.SECONDS)
         .build()
 
-    /** Finds newer previews of Rax on GitHub and installs them. */
-    val updater = Updater(
-        app,
-        OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build(),
-        scope,
-    )
+    /** In the `github` build, finds newer previews of Rax on GitHub and installs them. */
+    val updater = Updater(app, scope)
 
     /** Reaches computers on the tailnet through [tailnet]. */
     val tailnetHttp: OkHttpClient = tailnet.clientBuilder(http).build()
