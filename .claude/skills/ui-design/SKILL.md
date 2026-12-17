@@ -211,7 +211,17 @@ to compare with the computer's own. A tap on one asks before Rax forgets it.
   computer's network knows load. The browser has the address, Reload and Close, and nothing else.
   A page that does not load is replaced by one line that names the address and the computer, with
   Retry. A certificate the phone does not trust asks before the page opens, because development
-  servers often have one that only the computer trusts.
+  servers often have one that only the computer trusts. A site's own sign-in, such as a router's,
+  asks for a user and a password in a dialog. Only a challenge with the proxy's realm from the
+  proxy's address gets the proxy's password. A file field opens the document picker. Links that
+  download a file do nothing.
+- Each host's pages have their own cookies, storage, cache and service workers, so one computer's
+  `localhost` does not get what another's stored (`BrowserData`). A WebView with profiles keeps a
+  profile per host, and removing a host deletes its profile. An older WebView has one set of data
+  for the app, and it is cleared when the browser opens for another host than the one before.
+- Out of sight, the page's scripts and timers pause. After 30 s out of sight the proxy closes,
+  which ends the page's connections and tunnels, and a new one opens when the browser shows again.
+  The scripts start again once it is in place.
 - Both are left out when the connected Rex is too old for them, and Open on host network also when
   the phone's WebView takes no proxy from an app.
 

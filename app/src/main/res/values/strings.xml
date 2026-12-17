@@ -149,6 +149,9 @@
     <string name="browser_open_anyway">Open anyway</string>
 
     <string name="key_esc">Escape</string>
+    <string name="browser_sign_in">Sign in to %1$s</string>
+    <string name="browser_user">User</string>
+    <string name="browser_password">Password</string>
     <string name="key_ctrl">Control</string>
     <string name="key_alt">Alt</string>
     <string name="key_tab">Tab</string>

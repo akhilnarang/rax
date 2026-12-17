@@ -23,6 +23,7 @@ import de.uditkaro.rax.tailnet.SshKeys
 import de.uditkaro.rax.tailnet.Tailnet
 import de.uditkaro.rax.tailnet.TailnetStatus
 import de.uditkaro.rax.theme.ThemeCatalog
+import de.uditkaro.rax.ui.browser.BrowserData
 import de.uditkaro.rax.ui.home.Access
 import de.uditkaro.rax.update.Updater
 import java.util.concurrent.TimeUnit
@@ -163,6 +164,15 @@ class AppGraph(val app: Application) {
         // out their retry delay.
         scope.launch {
             localNetwork.granted.collect { granted -> if (granted) connections.retryLocal() }
+        }
+        // A removed host's browser data goes with it. Only a removal loads the WebView here, not the app's start.
+        scope.launch(Dispatchers.Main) {
+            var known: Set<String>? = null
+            connections.hosts.filterNotNull().collect { hosts ->
+                val ids = hosts.mapTo(HashSet()) { it.id }
+                if (known.orEmpty().any { it !in ids }) BrowserData.forgetOtherHosts(ids)
+                known = ids
+            }
         }
     }
 

@@ -7,7 +7,9 @@ import android.net.Uri
 import android.net.http.SslError
 import android.view.ViewGroup
 import android.webkit.HttpAuthHandler
+import android.webkit.MimeTypeMap
 import android.webkit.SslErrorHandler
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -15,6 +17,8 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,10 +34,20 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicSecureTextField
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldDecorator
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -41,10 +55,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,7 +86,10 @@ import de.uditkaro.rax.theme.RaxType
 import de.uditkaro.rax.ui.components.IconAction
 import de.uditkaro.rax.ui.components.PrimaryButton
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -75,10 +99,11 @@ import kotlinx.coroutines.launch
 fun canBrowseOnHost(): Boolean = WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
 
 /**
- * Runs the [HostProxy] of one browser screen and sends the app's WebViews through it. The proxy's tunnels are
- * in the session the link came from, and they close with the screen.
+ * Runs the [HostProxy] of one browser screen and sends the app's WebViews through it. The proxy's tunnels are in the
+ * session the link came from. They close with the screen, and once the screen has been out of sight for
+ * [HIDDEN_PROXY_MS]. A new proxy then opens when the screen shows again.
  */
-class BrowserViewModel(app: Application, hostId: String, sessionId: String) : AndroidViewModel(app) {
+class BrowserViewModel(app: Application, val hostId: String, private val sessionId: String) : AndroidViewModel(app) {
     private val graph = app.graph
     private val live = graph.connections.live.value[hostId]
 
@@ -88,26 +113,94 @@ class BrowserViewModel(app: Application, hostId: String, sessionId: String) : An
     /** False when the computer was removed from Rax. */
     val available: Boolean = live != null
 
-    // Opened in the app's scope, so a screen that leaves at once still closes the proxy it opened.
-    private val opening = live?.let { graph.scope.async { HostProxy.open(it.rex, sessionId, graph.scope) } }
+    /** The proxy that opens or is open. It opens in the app's scope, so a screen that leaves at once still closes it. */
+    private var opening: Deferred<HostProxy>? = null
+
+    /** The proxy closed while the screen was out of sight, and opens again when it shows. */
+    private var proxyClosed = false
+    private var closing: Job? = null
+
+    /** The proxy the WebView's requests go to from the moment it is set, whose challenge gets its password. */
+    @Volatile var latest: HostProxy? = null
+        private set
+
     private val _proxy = MutableStateFlow<HostProxy?>(null)
 
-    /** The proxy, once the WebView sends its requests through it. */
+    /** The proxy, once the WebView sends its requests through it. Null while one opens. */
     val proxy: StateFlow<HostProxy?> = _proxy.asStateFlow()
 
+    private val _ready = MutableStateFlow(false)
+
+    /** The page can load: the first proxy is in place, and no data of another host's pages is left. */
+    val ready: StateFlow<Boolean> = _ready.asStateFlow()
+
+    /** The WebView clears its cache before its first page, which another host's pages left. */
+    var clearCache = false
+        private set
+
     init {
+        if (live != null) {
+            viewModelScope.launch {
+                clearCache = BrowserData.clearForHost(app, hostId)
+                openProxy()
+            }
+        }
+    }
+
+    private fun openProxy() {
+        val live = live ?: return
+        val opening = graph.scope.async { HostProxy.open(live.rex, sessionId, graph.scope) }
+        this.opening = opening
         viewModelScope.launch {
-            val proxy = opening?.let { runCatching { it.await() }.getOrNull() } ?: return@launch
+            val proxy = runCatching { opening.await() }.getOrNull() ?: return@launch
+            latest = proxy
             // Without the implicit rules, addresses such as localhost go through the proxy too.
-            val config = ProxyConfig.Builder().addProxyRule("127.0.0.1:${proxy.port}").removeImplicitRules().build()
-            ProxyController.getInstance().setProxyOverride(config, { it.run() }) { _proxy.value = proxy }
+            val config = ProxyConfig.Builder().addProxyRule("$PROXY_HOST:${proxy.port}").removeImplicitRules().build()
+            ProxyController.getInstance().setProxyOverride(config, { it.run() }) {
+                // A proxy that closed meanwhile stays out.
+                if (this@BrowserViewModel.opening === opening) {
+                    _proxy.value = proxy
+                    _ready.value = true
+                }
+            }
+        }
+    }
+
+    /** The screen left sight. If it stays out of sight, the proxy closes, which ends the page's connections. */
+    fun onHidden() {
+        closing?.cancel()
+        closing = viewModelScope.launch {
+            delay(HIDDEN_PROXY_MS)
+            val open = opening ?: return@launch
+            opening = null
+            latest = null
+            _proxy.value = null
+            proxyClosed = true
+            // Until a new proxy is in place, the WebView's requests go to the closed one's port and fail.
+            graph.scope.launch { runCatching { open.await() }.getOrNull()?.close() }
+        }
+    }
+
+    /** The screen is in sight again, and a proxy that closed meanwhile opens again. */
+    fun onVisible() {
+        closing?.cancel()
+        closing = null
+        if (proxyClosed) {
+            proxyClosed = false
+            openProxy()
         }
     }
 
     override fun onCleared() {
-        val opening = opening ?: return
+        if (live == null) return
         ProxyController.getInstance().clearProxyOverride({ it.run() }) {}
-        graph.scope.launch { runCatching { opening.await() }.getOrNull()?.close() }
+        val open = opening ?: return
+        graph.scope.launch { runCatching { open.await() }.getOrNull()?.close() }
+    }
+
+    private companion object {
+        /** How long the proxy stays open while the screen is out of sight, like a pane's stream. */
+        const val HIDDEN_PROXY_MS = 30_000L
     }
 }
 
@@ -120,20 +213,34 @@ private sealed interface Trouble {
     class Certificate(val host: String, val handler: SslErrorHandler) : Trouble
 }
 
+/** A site at [host] asks for a name and a password. [handler] sends them or gives up. */
+private class SignIn(val host: String, val handler: HttpAuthHandler)
+
 /** A web page that the computer loads for the phone, so it shows what a browser on the computer would. */
 @Composable
 fun BrowserScreen(vm: BrowserViewModel, url: String, onClose: () -> Unit) {
     val c = Rax.colors
+    val ready by vm.ready.collectAsStateWithLifecycle()
     val proxy by vm.proxy.collectAsStateWithLifecycle()
     var web by remember { mutableStateOf<WebView?>(null) }
     var address by remember { mutableStateOf(url) }
     var progress by remember { mutableIntStateOf(0) }
     var canGoBack by remember { mutableStateOf(false) }
     var trouble by remember { mutableStateOf<Trouble?>(null) }
+    var signIn by remember { mutableStateOf<SignIn?>(null) }
     fun giveUp() {
         (trouble as? Trouble.Certificate)?.handler?.cancel()
         trouble = null
     }
+
+    // A file field of the page waits for the files the user picks, or for null when they pick none.
+    var choosing by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+    fun chosen(uris: List<Uri>) {
+        choosing?.onReceiveValue(uris.toTypedArray().takeIf { it.isNotEmpty() })
+        choosing = null
+    }
+    val pickOne = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { chosen(listOfNotNull(it)) }
+    val pickMany = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { chosen(it) }
 
     BackHandler(enabled = canGoBack) {
         giveUp()
@@ -141,6 +248,20 @@ fun BrowserScreen(vm: BrowserViewModel, url: String, onClose: () -> Unit) {
     }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { web?.onPause() }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { web?.onResume() }
+    var inSight by remember { mutableStateOf(true) }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        inSight = true
+        vm.onVisible()
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        inSight = false
+        vm.onHidden()
+    }
+    // The page's scripts and timers stop while it is out of sight, and start again once its requests have a proxy.
+    val running = inSight && proxy != null
+    LaunchedEffect(web, running) {
+        web?.let { if (running) it.resumeTimers() else it.pauseTimers() }
+    }
 
     Column(Modifier.fillMaxSize().background(c.page).windowInsetsPadding(WindowInsets.safeDrawing)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -172,7 +293,6 @@ fun BrowserScreen(vm: BrowserViewModel, url: String, onClose: () -> Unit) {
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            val through = proxy
             if (!vm.available) {
                 Text(
                     stringResource(R.string.terminal_unavailable),
@@ -181,19 +301,34 @@ fun BrowserScreen(vm: BrowserViewModel, url: String, onClose: () -> Unit) {
                     color = c.text,
                     textAlign = TextAlign.Center,
                 )
-            } else if (through == null) {
+            } else if (!ready) {
                 CircularProgressIndicator(Modifier.align(Alignment.Center).size(24.dp), color = c.textSecondary, strokeWidth = 2.dp)
             } else {
                 AndroidView(
                     factory = { context ->
                         newWebView(
                             context = context,
-                            proxy = through,
+                            hostId = vm.hostId,
+                            proxy = { vm.latest },
                             onAddress = { address = it },
                             onProgress = { progress = it },
                             onHistory = { canGoBack = it },
                             onTrouble = { trouble = it },
+                            onSignIn = { asked ->
+                                signIn?.handler?.cancel()
+                                signIn = asked
+                            },
+                            onChooseFiles = { callback, params ->
+                                choosing?.onReceiveValue(null)
+                                val types = chooserTypes(params.acceptTypes)
+                                val opened = runCatching {
+                                    if (params.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) pickMany.launch(types) else pickOne.launch(types)
+                                }.isSuccess
+                                choosing = callback.takeIf { opened }
+                                opened
+                            },
                         ).apply {
+                            if (vm.clearCache) clearCache(true)
                             loadUrl(url)
                             web = this
                         }
@@ -202,6 +337,8 @@ fun BrowserScreen(vm: BrowserViewModel, url: String, onClose: () -> Unit) {
                     modifier = Modifier.fillMaxSize().clipToBounds(),
                     onRelease = {
                         web = null
+                        // Paused timers stop the scripts of every WebView in the app, so the next browser needs them on.
+                        it.resumeTimers()
                         it.destroy()
                     },
                 )
@@ -225,6 +362,20 @@ fun BrowserScreen(vm: BrowserViewModel, url: String, onClose: () -> Unit) {
             }
         }
     }
+
+    signIn?.let { asked ->
+        SignInDialog(
+            host = asked.host,
+            onSignIn = { user, password ->
+                signIn = null
+                asked.handler.proceed(user, password)
+            },
+            onDismiss = {
+                signIn = null
+                asked.handler.cancel()
+            },
+        )
+    }
 }
 
 /** Covers the page with [text] and one button. */
@@ -243,15 +394,81 @@ private fun Message(text: String, action: String, onAction: () -> Unit) {
     }
 }
 
+/** Asks for the name and password that the site at [host] wants. */
+@Composable
+private fun SignInDialog(host: String, onSignIn: (user: String, password: String) -> Unit, onDismiss: () -> Unit) {
+    val c = Rax.colors
+    val user = remember { TextFieldState() }
+    val password = remember { TextFieldState() }
+    val focus = remember { FocusRequester() }
+    val done = { onSignIn(user.text.toString(), password.text.toString()) }
+    val textStyle = RaxType.body.copy(color = c.text)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.browser_sign_in, host)) },
+        text = {
+            // Android shows the keyboard only for a window that has focus, and the dialog's window gets it a moment after it opens.
+            val windowFocused = LocalWindowInfo.current.isWindowFocused
+            LaunchedEffect(windowFocused) { if (windowFocused) focus.requestFocus() }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                BasicTextField(
+                    state = user,
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                    textStyle = textStyle,
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                    cursorBrush = SolidColor(c.accent),
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Next,
+                    ),
+                    decorator = fieldBox(user, stringResource(R.string.browser_user)),
+                )
+                BasicSecureTextField(
+                    state = password,
+                    modifier = Modifier.fillMaxWidth(),
+                    textStyle = textStyle,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    onKeyboardAction = { done() },
+                    cursorBrush = SolidColor(c.accent),
+                    decorator = fieldBox(password, stringResource(R.string.browser_password)),
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = done) { Text(stringResource(R.string.link_sign_in), color = c.link) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel), color = c.textSecondary) } },
+        containerColor = c.sheet,
+        titleContentColor = c.text,
+        textContentColor = c.textSecondary,
+    )
+}
+
+/** The box around a dialog's text field, which is part of the field, with [label] in it while the field is empty. */
+@Composable
+private fun fieldBox(state: TextFieldState, label: String): TextFieldDecorator {
+    val c = Rax.colors
+    return TextFieldDecorator { inner ->
+        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.card).padding(horizontal = 14.dp, vertical = 12.dp)) {
+            if (state.text.isEmpty()) Text(label, style = RaxType.body, color = c.textTertiary)
+            inner()
+        }
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 private fun newWebView(
     context: android.content.Context,
-    proxy: HostProxy,
+    hostId: String,
+    proxy: () -> HostProxy?,
     onAddress: (String) -> Unit,
     onProgress: (Int) -> Unit,
     onHistory: (Boolean) -> Unit,
     onTrouble: (Trouble?) -> Unit,
+    onSignIn: (SignIn) -> Unit,
+    onChooseFiles: (ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams) -> Boolean,
 ): WebView = WebView(context).apply {
+    // Before anything else, so the page's cookies and storage are the host's own from the start.
+    BrowserData.useProfile(this, hostId)
     layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     settings.javaScriptEnabled = true
     settings.domStorageEnabled = true
@@ -263,11 +480,20 @@ private fun newWebView(
     val mainFrame = AtomicReference<String?>()
     webChromeClient = object : WebChromeClient() {
         override fun onProgressChanged(view: WebView, newProgress: Int) = onProgress(newProgress)
+
+        override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean =
+            onChooseFiles(callback, params)
     }
     webViewClient = object : WebViewClient() {
         override fun onReceivedHttpAuthRequest(view: WebView, handler: HttpAuthHandler, host: String, realm: String) {
-            // Only the proxy asks under its realm. A website's own challenge gets no password.
-            if (realm == proxy.realm) handler.proceed(proxy.user, proxy.password) else handler.cancel()
+            val through = proxy()
+            when {
+                // The proxy asks under its realm, from the address it listens on.
+                through != null && realm == through.realm && host == PROXY_HOST -> handler.proceed(through.user, through.password)
+                // Another app can learn the realm from the proxy, and a site that uses it gets nothing.
+                through != null && realm == through.realm -> handler.cancel()
+                else -> onSignIn(SignIn(host, handler))
+            }
         }
 
         // Called off the main thread for every request, before it is sent.
@@ -306,5 +532,26 @@ private fun newWebView(
         }
     }
 }
+
+/**
+ * The types of file that a file field takes, for the document picker, from its `accept` values: types such as
+ * `image/png`, and extensions such as `.pdf`, which become types with [typeOfExtension]. A field that names none, or
+ * only unknown ones, takes any file.
+ */
+internal fun chooserTypes(
+    accept: Array<String>,
+    typeOfExtension: (String) -> String? = { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it) },
+): Array<String> {
+    val types = accept.asSequence()
+        .flatMap { it.split(',') }
+        .map { it.trim().lowercase() }
+        .mapNotNull { if (it.startsWith('.')) typeOfExtension(it.drop(1)) else it.takeIf { '/' in it } }
+        .distinct()
+        .toList()
+    return if (types.isEmpty()) arrayOf("*/*") else types.toTypedArray()
+}
+
+/** The address the proxy listens on. */
+private const val PROXY_HOST = "127.0.0.1"
 
 private val WEB_SCHEMES = setOf("http", "https")
