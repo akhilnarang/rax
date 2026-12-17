@@ -11,10 +11,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
- * Threading: [feedOutput] and [finish] may be called from any thread. Until a host first shows the session, [resize]
- * and the [transport] setter may also be called off the main thread, from one thread at a time. All other methods and
- * property writes must happen on the main thread. State flows, [EventListener] and [GhosttyTerminalHost] methods
- * are called on the main thread, except [exitStatus], which is updated on the thread that calls [finish].
+ * Threading: [feedOutput], [withTerminal] and [finish] may be called from any thread. Until a host first shows the
+ * session, [resize] and the [transport] setter may also be called off the main thread, from one thread at a time. All
+ * other methods and property writes must happen on the main thread. State flows, [EventListener] and
+ * [GhosttyTerminalHost] methods are called on the main thread, except [exitStatus], which is updated on the thread
+ * that calls [finish].
  * [Transport] methods may be called from any thread that calls [feedOutput], and from the main thread;
  * implementations must be thread safe and must not block.
  *
@@ -98,11 +99,11 @@ public class GhosttyTerminalSession private constructor(
         GhosttyVt.nativeRestore(snapshot, options.reportedVersion, options.terminfoName, GhosttyVtCallbacks(this))
     }
 
-    private val terminal = GhosttyTerminal().also { it.handle = handle }
+    private val terminal = GhosttyTerminal(answersClipboardReads = repliesToProgram).also { it.handle = handle }
 
     /**
-     * Runs [block] with the terminal, holding it against concurrent [feedOutput]; returns null once the session
-     * is closed. Main thread only.
+     * Runs [block] with the terminal, holding it against other threads, such as one in [feedOutput]; returns null once
+     * the session is closed. While [isResizing], a resize holds the terminal, and the call waits until it is done.
      */
     public fun <T> withTerminal(block: (GhosttyTerminal) -> T): T? = synchronized(terminalAccess) {
         if (handle == 0L) {
@@ -219,15 +220,47 @@ public class GhosttyTerminalSession private constructor(
     private var sizeWait: Job? = null
 
     /**
-     * Whether a resize from [resizeInBackground] still runs. It holds the terminal, so a call that needs the
-     * terminal waits until it is done. Main thread only.
+     * Whether a resize on [resizeThread], from [resizeInBackground] or [resizeFromTransport], still runs. It holds the
+     * terminal, so [withTerminal] waits until it is done, and [withTerminalInOrder] runs its block then. Main thread
+     * only.
      */
     internal var isResizing: Boolean = false
         private set
 
+    /** The blocks of [withTerminalInOrder] that wait for the resize under way. */
+    private val afterResize = ArrayDeque<(GhosttyTerminal) -> Unit>()
+
+    /** Whether [withTerminalInOrder] runs a block later, and not at once. Main thread only. */
+    internal val defersTerminal: Boolean
+        get() = isResizing || afterResize.isNotEmpty()
+
     init {
+        withHandle { GhosttyVt.nativeSize(it) }?.let { size ->
+            columns = size[0]
+            rows = size[1]
+        }
         backgroundColor.value = withHandle { GhosttyVt.nativeGetBackgroundColor(it) }
             ?.takeIf { it != 0 }
+    }
+
+    /**
+     * Runs [block] with the terminal at once, or, while a resize holds it ([isResizing]), once the resize is done, so
+     * the main thread does not wait for it. Blocks run in the order of the calls. A block does not run once the
+     * session is closed. Main thread only.
+     */
+    internal fun withTerminalInOrder(block: (GhosttyTerminal) -> Unit) {
+        if (defersTerminal) {
+            afterResize.addLast(block)
+        } else {
+            withTerminal(block)
+        }
+    }
+
+    private fun runAfterResize() {
+        while (!isResizing) {
+            val block = afterResize.removeFirstOrNull() ?: return
+            withTerminal(block)
+        }
     }
 
     /** Shows this session in [host]. A session is shown by at most one host at a time. */
@@ -336,8 +369,10 @@ public class GhosttyTerminalSession private constructor(
     }
 
     public fun setColorScheme(dark: Boolean) {
-        val report = withHandle { GhosttyVt.nativeSetColorScheme(it, dark) }
-        if (repliesToProgram && report != null && report.isNotEmpty()) sendRawInput(report)
+        withTerminalInOrder { terminal ->
+            val report = GhosttyVt.nativeSetColorScheme(terminal.handle, dark)
+            if (repliesToProgram && report != null && report.isNotEmpty()) sendRawInput(report)
+        }
     }
 
     internal fun clipboardHasText(): Boolean = if (!repliesToProgram) false else try {
@@ -376,8 +411,10 @@ public class GhosttyTerminalSession private constructor(
 
     public fun sendFocus(gained: Boolean) {
         if (isFinished || !repliesToProgram) return
-        val report = withHandle { GhosttyVt.nativeEncodeFocus(it, gained) }
-        if (report != null && report.isNotEmpty()) sendRawInput(report)
+        withTerminalInOrder { terminal ->
+            val report = GhosttyVt.nativeEncodeFocus(terminal.handle, gained)
+            if (report != null && report.isNotEmpty()) sendRawInput(report)
+        }
     }
 
     public fun sendTypedInput(data: ByteArray) {
@@ -486,6 +523,7 @@ public class GhosttyTerminalSession private constructor(
             sizeReport = report?.takeIf { repliesToProgram && it.isNotEmpty() }
             scheduleTransportResize()
             if (outputDispatchPending.get()) scheduleOutputDispatch()
+            runAfterResize()
             val resized = onResized
             onResized = null
             resized?.invoke()
@@ -511,6 +549,8 @@ public class GhosttyTerminalSession private constructor(
     // for a size that is already gone leaves its prompt mid-line.
     private fun resizeTerminal(columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {
         if (!takeSize(columns, rows, cellWidthPixels, cellHeightPixels)) return
+        // The resize under way goes on to this size when it is done.
+        if (isResizing) return
         val report = withHandle { GhosttyVt.nativeResize(it, columns, rows, cellWidthPixels, cellHeightPixels) }
         sizeReport = report?.takeIf { repliesToProgram && it.isNotEmpty() }
     }
@@ -566,9 +606,9 @@ public class GhosttyTerminalSession private constructor(
     public fun setTheme(theme: GhosttyTheme) {
         selectionBackground = theme.selectionBackground
         selectionForeground = theme.selectionForeground
-        withHandle {
+        withTerminalInOrder { terminal ->
             GhosttyVt.nativeSetTheme(
-                it,
+                terminal.handle,
                 theme.foreground?.toUInt()?.toLong() ?: -1L,
                 theme.background?.toUInt()?.toLong() ?: -1L,
                 theme.cursorColor?.toUInt()?.toLong() ?: -1L,
@@ -576,9 +616,9 @@ public class GhosttyTerminalSession private constructor(
                     theme.palette[index]?.toUInt()?.toLong() ?: -1L
                 },
             )
-            backgroundColor.value = GhosttyVt.nativeGetBackgroundColor(it).takeIf { color -> color != 0 }
+            backgroundColor.value = GhosttyVt.nativeGetBackgroundColor(terminal.handle).takeIf { color -> color != 0 }
+            host?.onTerminalChanged()
         }
-        host?.onTerminalChanged()
     }
 
     public fun finish(exitCode: Int = 0) {
@@ -593,6 +633,8 @@ public class GhosttyTerminalSession private constructor(
         }
         transport = null
         mainScope.launch {
+            // Freed after the resize under way, which holds the terminal until it is done.
+            resizing?.join()
             withHandle {
                 GhosttyVt.nativeFree(it)
                 handle = 0

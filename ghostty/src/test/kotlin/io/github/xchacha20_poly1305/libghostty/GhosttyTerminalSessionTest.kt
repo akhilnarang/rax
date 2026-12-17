@@ -11,12 +11,16 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.yield
 import java.io.ByteArrayOutputStream
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -124,6 +128,99 @@ class GhosttyTerminalSessionTest {
         } finally {
             executor.shutdown()
         }
+    }
+
+    @Test
+    fun sizeIsTheTerminalsFromTheStart() {
+        val session = GhosttyTerminalSession(GhosttyTerminalSession.Options(columns = 20, rows = 5))
+        try {
+            assertEquals(20 to 5, session.columns to session.rows)
+            // A host with the terminal's grid rewraps nothing, so the resize does not go to a background thread.
+            session.resizeInBackground(20, 5, 10, 20) {}
+            assertFalse(session.isResizing)
+        } finally {
+            session.close()
+        }
+    }
+
+    /**
+     * Runs [block] on a single thread that stands in for the main thread, with a session of 80x24 and 500 lines of
+     * output. [holdTerminal] holds the session's terminal on another thread until its returned latch counts down, so
+     * a resize started meanwhile waits for it. The terminal goes back after 5 s at the latest.
+     */
+    private fun onMainThread(
+        block: suspend (session: GhosttyTerminalSession, holdTerminal: () -> CountDownLatch) -> Unit,
+    ) {
+        val executor = Executors.newSingleThreadExecutor()
+        val main = executor.asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        try {
+            runBlocking(main) {
+                val session = GhosttyTerminalSession(GhosttyTerminalSession.Options(columns = 80, rows = 24))
+                repeat(500) { session.feed("line $it\r\n") }
+                fun holdTerminal(): CountDownLatch {
+                    val held = CountDownLatch(1)
+                    val release = CountDownLatch(1)
+                    thread {
+                        session.withTerminal {
+                            held.countDown()
+                            release.await(5, TimeUnit.SECONDS)
+                        }
+                    }
+                    held.await()
+                    return release
+                }
+                try {
+                    block(session, ::holdTerminal)
+                } finally {
+                    session.close()
+                    yield()
+                }
+            }
+        } finally {
+            executor.shutdown()
+        }
+    }
+
+    @Test
+    fun callsThatNeedTheTerminalDuringAResizeRunAfterItInOrder() = onMainThread { session, holdTerminal ->
+        val ran = mutableListOf<String>()
+        fun columns(terminal: GhosttyTerminal) = GhosttyVt.nativeSize(terminal.handle)!![0]
+        session.withTerminalInOrder { ran += "at once, ${columns(it)} columns" }
+        assertEquals(listOf("at once, 80 columns"), ran)
+
+        val release = holdTerminal()
+        val resized = CompletableDeferred<Unit>()
+        session.resizeInBackground(40, 24, 9, 18) { resized.complete(Unit) }
+        assertTrue(session.isResizing)
+        session.withTerminalInOrder { ran += "first, ${columns(it)} columns" }
+        val background = 0xFF102030.toInt()
+        session.setTheme(GhosttyTheme(null, background, null, null, null, List(256) { null }))
+        session.withTerminalInOrder { ran += "second" }
+        assertEquals(1, ran.size, "the main thread does not wait for the terminal")
+        assertTrue(session.backgroundColor.value != background)
+
+        release.countDown()
+        resized.await()
+        assertEquals(listOf("at once, 80 columns", "first, 40 columns", "second"), ran)
+        assertEquals(background, session.backgroundColor.value)
+        session.withTerminalInOrder { ran += "after" }
+        assertEquals("after", ran.last(), "runs at once again")
+    }
+
+    @Test
+    fun closeDuringAResizeFreesTheTerminalAfterIt() = onMainThread { session, holdTerminal ->
+        val release = holdTerminal()
+        val resized = CompletableDeferred<Unit>()
+        session.resizeInBackground(40, 24, 9, 18) { resized.complete(Unit) }
+        session.close()
+        // The close runs on the main thread and waits for the resize without holding the thread.
+        yield()
+        assertTrue(session.isResizing)
+        release.countDown()
+        resized.await()
+        yield()
+        assertNull(session.withTerminal { it })
     }
 
     @Test

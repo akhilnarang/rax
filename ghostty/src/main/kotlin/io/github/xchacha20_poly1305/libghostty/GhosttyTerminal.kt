@@ -6,7 +6,10 @@ import java.nio.ByteBuffer
  * The terminal of a [GhosttyTerminalSession], lent out by [GhosttyTerminalSession.withTerminal] and valid only
  * inside that block. Positions are viewport cells, zero-based.
  */
-public class GhosttyTerminal internal constructor() {
+public class GhosttyTerminal internal constructor(
+    /** Whether the session answers the program's clipboard reads, which a Kitty paste event leads to. */
+    private val answersClipboardReads: Boolean = true,
+) {
     internal var handle: Long = 0L
 
     public val isAlternateScreen: Boolean
@@ -122,20 +125,28 @@ public class GhosttyTerminal internal constructor() {
      */
     public fun isPasteSafe(text: String): Boolean = GhosttyVt.nativeIsPasteSafe(handle, text.toByteArray(Charsets.UTF_8))
 
-    /** Encodes pasted text, bracketing it when the program enabled bracketed paste. */
-    public fun encodePaste(text: String): ByteArray? =
-        GhosttyVt.nativeEncodePaste(handle, text.toByteArray(Charsets.UTF_8))?.takeIf { it.isNotEmpty() }
+    /**
+     * Encodes pasted text, bracketing it when the program enabled bracketed paste. Pass [fromClipboard] when the user
+     * pasted the clipboard: a program that asked for Kitty paste events (mode 5522) then gets one in place of the text
+     * and reads the clipboard itself, if the session answers clipboard reads. Other text, such as what a keyboard
+     * inserts, is always sent as text.
+     */
+    public fun encodePaste(text: String, fromClipboard: Boolean = false): ByteArray? = GhosttyVt.nativeEncodePaste(
+        handle,
+        text.toByteArray(Charsets.UTF_8),
+        fromClipboard && answersClipboardReads,
+    )?.takeIf { it.isNotEmpty() }
 
-    /** The current frame of a Kitty graphics image. */
-    public fun kittyImage(imageId: Int): GhosttyImage? {
-        val pixels = GhosttyVt.nativeKittyImage(handle, imageId) ?: return null
-        if (pixels.size < 2) return null
-        val width = pixels[0]
-        val height = pixels[1]
-        if (width <= 0 || height <= 0 || pixels.size < 2 + width * height) {
-            return null
-        }
-        return GhosttyImage(width, height, pixels.copyOfRange(2, 2 + width * height))
+    /**
+     * The pixels of the image [placement] shows, or null when the image changed since the placement was read, its
+     * pixels have not all arrived, or it has more than [GhosttyKittyPlacement.MAX_IMAGE_PIXELS]. Throws
+     * [OutOfMemoryError] when the pixels do not fit in memory. It copies the whole image, so call it off the main
+     * thread when the image can be large.
+     */
+    public fun kittyImage(placement: GhosttyKittyPlacement): GhosttyImage? {
+        val pixels = GhosttyVt.nativeKittyImage(handle, placement.imageId, placement.imageGeneration) ?: return null
+        if (placement.imageWidth <= 0 || pixels.size.toLong() != placement.imagePixels) return null
+        return GhosttyImage(placement.imageWidth, placement.imageHeight, pixels)
     }
 
     internal fun snapshot(buffer: ByteBuffer, full: Boolean): Int = GhosttyVt.nativeSnapshot(handle, buffer, full)

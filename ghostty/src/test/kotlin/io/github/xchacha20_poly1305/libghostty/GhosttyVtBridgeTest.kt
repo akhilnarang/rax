@@ -345,12 +345,32 @@ class GhosttyVtBridgeTest {
     fun paste() {
         assertTrue(GhosttyVt.nativeIsPasteSafe(handle, "ls".toByteArray()))
         assertFalse(GhosttyVt.nativeIsPasteSafe(handle, "rm -rf ~\n".toByteArray()))
-        assertEquals("ab\r", GhosttyVt.nativeEncodePaste(handle, "ab\n".toByteArray()).text())
+        assertEquals("ab\r", GhosttyVt.nativeEncodePaste(handle, "ab\n".toByteArray(), false).text())
+        // Control characters that could act on the line are replaced.
+        assertEquals("ls \r", GhosttyVt.nativeEncodePaste(handle, "ls\u000F\n".toByteArray(), false).text())
         write("\u001b[?2004h")
         // A bracketed paste reaches the program as one paste, so only an early end of it is unsafe.
         assertTrue(GhosttyVt.nativeIsPasteSafe(handle, "rm -rf ~\n".toByteArray()))
         assertFalse(GhosttyVt.nativeIsPasteSafe(handle, "a\u001b[201~rm -rf ~\n".toByteArray()))
-        assertEquals("\u001b[200~ab\n\u001b[201~", GhosttyVt.nativeEncodePaste(handle, "ab\n".toByteArray()).text())
+        assertEquals(
+            "\u001b[200~ab\n\u001b[201~",
+            GhosttyVt.nativeEncodePaste(handle, "ab\n".toByteArray(), false).text(),
+        )
+    }
+
+    @Test
+    fun onlyAPasteFromTheClipboardBecomesAKittyPasteEvent() {
+        write("\u001b[?5522h")
+        val event = GhosttyVt.nativeEncodePaste(handle, "ab".toByteArray(), true).text()
+        assertTrue(event!!.startsWith("\u001b]5522;"), event)
+        assertEquals("ab", GhosttyVt.nativeEncodePaste(handle, "ab".toByteArray(), false).text())
+    }
+
+    @Test
+    fun sizeFollowsResizes() {
+        assertContentEquals(intArrayOf(80, 24), GhosttyVt.nativeSize(handle))
+        GhosttyVt.nativeResize(handle, 100, 30, 10, 20)
+        assertContentEquals(intArrayOf(100, 30), GhosttyVt.nativeSize(handle))
     }
 
     @Test
@@ -372,18 +392,28 @@ class GhosttyVtBridgeTest {
         assertEquals(4L, placements[2], "viewport column")
         assertEquals(2L, placements[3], "viewport row")
         assertEquals(listOf(2L, 1L), listOf(placements[10], placements[11]), "source size")
+        assertEquals(listOf(2L, 1L), listOf(placements[13], placements[14]), "image size")
 
-        val image = assertNotNull(GhosttyVt.nativeKittyImage(handle, 7))
-        assertContentEquals(intArrayOf(2, 1, 0xFFFF0000.toInt(), 0xFF00FF00.toInt()), image)
-        assertNull(GhosttyVt.nativeKittyImage(handle, 8))
+        val generation = placements[1]
+        val image = assertNotNull(GhosttyVt.nativeKittyImage(handle, 7, generation))
+        assertContentEquals(intArrayOf(0xFFFF0000.toInt(), 0xFF00FF00.toInt()), image)
+        assertNull(GhosttyVt.nativeKittyImage(handle, 8, generation))
+        assertNull(GhosttyVt.nativeKittyImage(handle, 7, generation + 1), "another generation of the image")
+
+        // The image sent again gets another generation.
+        write("\u001b_Ga=t,f=24,s=2,v=1,i=7,q=2;$pixels\u001b\\")
+        assertNull(GhosttyVt.nativeKittyImage(handle, 7, generation))
     }
 
     @Test
     fun kittyPngIsDecoded() {
+        GhosttyVt.nativeResize(handle, 80, 24, 10, 20)
         // 1x1 opaque blue PNG.
         val png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC"
-        write("\u001b_Ga=t,f=100,i=9,q=2;$png\u001b\\")
-        assertContentEquals(intArrayOf(1, 1, 0xFF0000FF.toInt()), GhosttyVt.nativeKittyImage(handle, 9))
+        write("\u001b_Ga=T,f=100,i=9,q=2;$png\u001b\\")
+        GhosttyVt.nativeSnapshot(handle, ByteBuffer.allocateDirect(512 * 1024).order(ByteOrder.LITTLE_ENDIAN), false)
+        val placements = assertNotNull(GhosttyVt.nativeKittyPlacements(handle))
+        assertContentEquals(intArrayOf(0xFF0000FF.toInt()), GhosttyVt.nativeKittyImage(handle, 9, placements[1]))
     }
 
     private companion object {

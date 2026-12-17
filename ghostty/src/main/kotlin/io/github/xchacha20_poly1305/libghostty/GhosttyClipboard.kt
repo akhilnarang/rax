@@ -9,10 +9,17 @@ import android.net.Uri
 public interface GhosttyClipboard {
     public fun hasText(): Boolean
 
+    /** The clipboard's text. It reads no file, so the main thread can call it. */
     public fun getText(): String?
 
     public fun setText(text: String)
 
     /** The file the clipboard holds instead of text, such as a copied image, or null. */
     public fun getFile(): Uri? = null
+
+    /**
+     * The first [maxBytes] bytes of the text file the clipboard holds instead of text, whose contents paste as text,
+     * or null when it holds none or the file cannot be read. It reads the file, so call it off the main thread.
+     */
+    public fun readTextFile(maxBytes: Int): ByteArray? = null
 }

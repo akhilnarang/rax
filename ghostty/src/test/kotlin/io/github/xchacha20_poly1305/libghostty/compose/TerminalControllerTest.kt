@@ -4,26 +4,44 @@ import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Canvas
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.unit.sp
 import io.github.xchacha20_poly1305.libghostty.GhosttyClipboard
+import io.github.xchacha20_poly1305.libghostty.GhosttyKey
+import io.github.xchacha20_poly1305.libghostty.GhosttyKeyAction
 import io.github.xchacha20_poly1305.libghostty.GhosttyTerminalSession
+import io.github.xchacha20_poly1305.libghostty.R
 import io.github.xchacha20_poly1305.libghostty.text
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TestTimeSource
+import kotlin.time.TimeSource
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class TerminalControllerTest {
@@ -73,11 +91,44 @@ class TerminalControllerTest {
     }
 
     private class Clipboard : GhosttyClipboard {
-        override fun hasText() = false
+        var content: String? = null
+        var textFile: ByteArray? = null
+        var textFileThread: Thread? = null
 
-        override fun getText(): String? = null
+        override fun hasText() = content != null
 
-        override fun setText(text: String) {}
+        override fun getText(): String? = content
+
+        override fun setText(text: String) {
+            content = text
+        }
+
+        override fun readTextFile(maxBytes: Int): ByteArray? {
+            textFileThread = Thread.currentThread()
+            return textFile?.let { it.copyOf(minOf(it.size, maxBytes)) }
+        }
+    }
+
+    private class RecordingTransport : GhosttyTerminalSession.Transport {
+        private val input = ByteArrayOutputStream()
+
+        override fun sendInput(data: ByteArray) = input.write(data)
+
+        override fun sendResize(columns: Int, rows: Int, widthPixels: Int, heightPixels: Int) {}
+
+        override fun close() {}
+
+        fun text(): String = input.toString(Charsets.UTF_8.name())
+
+        fun clear() = input.reset()
+    }
+
+    private class Haptics : HapticFeedback {
+        var count = 0
+
+        override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
+            count++
+        }
     }
 
     private class Harness(
@@ -85,6 +136,7 @@ class TerminalControllerTest {
         val session: GhosttyTerminalSession,
         val state: GhosttyTerminalState,
         private val clock: BroadcastFrameClock,
+        val clipboard: Clipboard,
     ) {
         private var timeNanos = 0L
 
@@ -117,6 +169,7 @@ class TerminalControllerTest {
     private fun test(
         padding: TerminalController.PaddingPx = TerminalController.PaddingPx.Zero,
         mode: GhosttyContentPaddingMode = GhosttyContentPaddingMode.SCROLL_UNDER,
+        timeSource: TimeSource = TimeSource.Monotonic,
         block: suspend Harness.() -> Unit,
     ) =
         runBlocking {
@@ -124,16 +177,19 @@ class TerminalControllerTest {
             val clock = BroadcastFrameClock()
             val job = Job()
             val state = GhosttyTerminalState()
-            val controller = TerminalController(state, CoroutineScope(coroutineContext + job + clock))
-            controller.clipboard = Clipboard()
+            val controller = TerminalController(state, CoroutineScope(coroutineContext + job + clock), timeSource)
+            val clipboard = Clipboard()
+            controller.clipboard = clipboard
             controller.textToolbar = Toolbar()
             controller.useGlyphs(Glyphs())
             controller.setSize(200, 100)
             controller.setContentPadding(padding, mode)
             controller.attach(session)
+            // The view has the session's grid, so no resize runs on another thread.
+            assertFalse(session.isResizing)
             CoroutineScope(coroutineContext + job + clock).launch { controller.runFrames() }
             try {
-                val harness = Harness(controller, session, state, clock)
+                val harness = Harness(controller, session, state, clock, clipboard)
                 repeat(50) { harness.write("line $it\r\n") }
                 harness.frame()
                 harness.block()
@@ -364,6 +420,163 @@ class TerminalControllerTest {
         controller.endPinch()
         assertEquals(17.sp, state.zoomedFontSize)
         assertEquals(1f, controller.pinchScale)
+    }
+
+    @Test
+    fun aMoveOfTheCursorDrawsOnlyTheOverlay() = test {
+        write("\u001b[?1049h\u001b[Hprompt")
+        frame()
+        val grid = controller.gridFrame
+        val overlay = controller.frame
+        write("\u001b[D")
+        frame()
+        assertEquals(grid, controller.gridFrame)
+        assertEquals(overlay + 1, controller.frame)
+        write("x")
+        frame()
+        assertEquals(grid + 1, controller.gridFrame)
+        assertEquals(overlay + 2, controller.frame)
+    }
+
+    @Test
+    fun keyboardTextWithControlCharactersGoesAsAPaste() = test {
+        val transport = RecordingTransport()
+        session.transport = transport
+        fun committed(text: String): String {
+            transport.clear()
+            controller.commitText(text)
+            return transport.text()
+        }
+        assertEquals("a", committed("a"))
+        assertEquals("\r", committed("\n"), "one character is a key")
+        assertEquals("hello world", committed("hello world"))
+        // Ctrl+O at the end runs the line in bash and zsh; as a paste it is a space.
+        assertEquals("rm -rf ~ ", committed("rm -rf ~\u000F"))
+        assertEquals("a b c ", committed("a\u0003b\u0015c\u007F"))
+        assertEquals(" [31mred", committed("\u001b[31mred"))
+        // Without bracketed paste, a line break could run a command, so the user confirms first.
+        assertEquals("", committed("ls\n"))
+        assertIs<GhosttyTerminalState.DialogRequest.UnsafePaste>(state.dialogRequest)
+        state.dialogRequest = null
+
+        write("\u001b[?2004h")
+        assertEquals("\u001b[200~ls \u001b[201~", committed("ls\u000F"))
+        assertEquals("\u001b[200~a\tb\u001b[201~", committed("a\tb"))
+        assertEquals("\u001b[200~one\ntwo\u001b[201~", committed("one\ntwo"))
+    }
+
+    @Test
+    fun bellVibratesAtMostOncePerIntervalAndOnlyWhileShown() {
+        val time = TestTimeSource()
+        test(timeSource = time) {
+            val haptics = Haptics()
+            controller.haptics = haptics
+            write("\u0007")
+            write("\u0007")
+            assertEquals(1, haptics.count, "a second bell right after the first")
+            time += 300.milliseconds
+            write("\u0007")
+            assertEquals(2, haptics.count)
+
+            controller.onStartedChanged(false)
+            time += 1000.milliseconds
+            write("\u0007")
+            assertEquals(2, haptics.count, "the activity stopped")
+            controller.onStartedChanged(true)
+            write("\u0007")
+            assertEquals(3, haptics.count)
+
+            state.bellHapticEnabled = false
+            time += 1000.milliseconds
+            write("\u0007")
+            assertEquals(3, haptics.count)
+        }
+    }
+
+    @Test
+    fun pasteReadsATextFileOnAnotherThreadUpToALimit() = test {
+        val transport = RecordingTransport()
+        session.transport = transport
+        val messages = mutableListOf<Int>()
+        controller.showMessage = { messages += it }
+        clipboard.textFile = "from a file".encodeToByteArray()
+        controller.paste()
+        withTimeout(5000) { while (transport.text().isEmpty()) delay(5) }
+        assertEquals("from a file", transport.text())
+        assertNotEquals(Thread.currentThread(), clipboard.textFileThread)
+
+        transport.clear()
+        clipboard.textFile = ByteArray(MAX_PASTE_BYTES + 1) { 'a'.code.toByte() }
+        controller.paste()
+        withTimeout(5000) { while (messages.isEmpty()) delay(5) }
+        assertEquals(listOf(R.string.ghostty_paste_too_long), messages)
+        assertEquals("", transport.text())
+
+        clipboard.content = "text"
+        controller.paste()
+        assertEquals("text", transport.text(), "text on the clipboard pastes at once")
+    }
+
+    @Test
+    fun inputDuringAResizeReachesTheProgramAfterItInOrder() {
+        // One thread stands in for the main thread, as in the app.
+        val executor = Executors.newSingleThreadExecutor()
+        val main = executor.asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        try {
+            runBlocking(main) {
+                val session = GhosttyTerminalSession(GhosttyTerminalSession.Options(columns = 20, rows = 5))
+                val job = Job()
+                val controller = TerminalController(GhosttyTerminalState(), CoroutineScope(coroutineContext + job))
+                controller.clipboard = Clipboard()
+                controller.textToolbar = Toolbar()
+                controller.useGlyphs(Glyphs())
+                controller.setSize(200, 100)
+                controller.attach(session)
+                val transport = RecordingTransport()
+                session.transport = transport
+                try {
+                    session.feedOutput("hello\u001b[?2004h".encodeToByteArray())
+                    // Another thread holds the terminal, so the resize a narrower view starts waits for it.
+                    val held = CountDownLatch(1)
+                    val release = CountDownLatch(1)
+                    thread {
+                        session.withTerminal {
+                            held.countDown()
+                            release.await(5, TimeUnit.SECONDS)
+                        }
+                    }
+                    held.await()
+                    controller.setSize(100, 100)
+                    assertTrue(session.isResizing)
+
+                    controller.sendText("a")
+                    controller.sendKey(GhosttyKey.ENTER)
+                    controller.pasteText("b\nc")
+                    assertTrue(controller.onKey(GhosttyKey.KEY_D, GhosttyKeyAction.PRESS, 0, "d", 'd'.code))
+                    assertFalse(
+                        controller.onKey(GhosttyKey.UNIDENTIFIED, GhosttyKeyAction.PRESS, 0, null, 0),
+                        "a key the terminal has no use for goes on to the system",
+                    )
+                    // A gesture on the cells of the last frame does not wait.
+                    assertFalse(controller.selectWord(1, 0))
+                    assertEquals("", transport.text(), "the input waits for the resize")
+
+                    release.countDown()
+                    withTimeout(5000) { while (session.defersTerminal) delay(5) }
+                    assertEquals("a\r\u001b[200~b\nc\u001b[201~d", transport.text())
+                    assertEquals(10, session.columns)
+                    assertTrue(controller.selectWord(1, 0))
+                } finally {
+                    job.cancel()
+                    controller.attach(null)
+                    session.close()
+                    yield()
+                }
+            }
+        } finally {
+            executor.shutdown()
+        }
     }
 
     private companion object {

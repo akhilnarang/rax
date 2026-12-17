@@ -81,7 +81,7 @@ internal fun DrawScope.drawTerminal(controller: TerminalController) {
 
 /**
  * What goes over the grid: the cursor, input method composition, the password padlock and the selection handles.
- * It is drawn apart from the grid, so a cursor blink does not draw every cell again, in a layer moved down by
+ * It is drawn apart from the grid, so a cursor blink or move does not draw every cell again, in a layer moved down by
  * [TerminalController.gridTop] like the grid.
  */
 internal fun DrawScope.drawTerminalOverlay(controller: TerminalController, handleColor: Color) {

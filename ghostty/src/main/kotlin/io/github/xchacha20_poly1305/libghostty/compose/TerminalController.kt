@@ -38,10 +38,12 @@ import io.github.xchacha20_poly1305.libghostty.GhosttyTerminalSession
 import io.github.xchacha20_poly1305.libghostty.R
 import io.github.xchacha20_poly1305.libghostty.logError
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -60,6 +62,7 @@ import kotlin.time.TimeSource
 internal class TerminalController(
     val state: GhosttyTerminalState,
     private val scope: CoroutineScope,
+    private val timeSource: TimeSource = TimeSource.Monotonic,
 ) : GhosttyTerminalHost {
 
     lateinit var clipboard: GhosttyClipboard
@@ -92,6 +95,10 @@ internal class TerminalController(
 
     /** Changes whenever there is something new to draw. */
     var frame by mutableIntStateOf(0)
+        private set
+
+    /** Changes whenever the grid has something new to draw, which a move of the cursor alone does not change. */
+    var gridFrame by mutableIntStateOf(0)
         private set
 
     var glyphs: GlyphPainter? by mutableStateOf(null)
@@ -206,7 +213,10 @@ internal class TerminalController(
     /** The selection drag in progress; see [startSelectionDrag]. */
     private var selectionDrag: SelectionDrag? = null
 
-    private val kittyImages = KittyImageCache()
+    private val kittyImages = KittyImageCache(scope, onLoaded = { gridFrame++ })
+
+    /** When the bell last vibrated, or null. */
+    private var lastBellHaptic: TimeMark? = null
 
     private val frameRequests = Channel<Unit>(Channel.CONFLATED)
     private var syncOutputSince: TimeMark? = null
@@ -217,6 +227,8 @@ internal class TerminalController(
         hideTextToolbar()
         session?.detach(this)
         kittyImages.clear()
+        isMouseTracking = false
+        scrollsProgram = false
         composingText = null
         render = GhosttyRenderState()
         state.scrollbar = render.scrollbar
@@ -301,10 +313,12 @@ internal class TerminalController(
 
     override fun onTerminalChanged() = requestFrame()
 
+    /** Vibrates while the user can see the terminal, at most once per [BELL_HAPTIC_INTERVAL]. */
     override fun onBell() {
-        if (state.bellHapticEnabled) {
-            haptics.performHapticFeedback(HapticFeedbackType.KeyboardTap)
-        }
+        if (!state.bellHapticEnabled || !started) return
+        if (lastBellHaptic?.let { it.elapsedNow() < BELL_HAPTIC_INTERVAL } == true) return
+        lastBellHaptic = timeSource.markNow()
+        haptics.performHapticFeedback(HapticFeedbackType.KeyboardTap)
     }
 
     override fun requestClipboardRead(respond: (approved: Boolean) -> Unit) {
@@ -348,6 +362,8 @@ internal class TerminalController(
         if (session.isResizing || session.awaitsHostSize) return FrameResult.UNCHANGED
         autoScrollSelection(frameTimeNanos)
         return session.withTerminal { terminal ->
+            isMouseTracking = terminal.isMouseTracking
+            scrollsProgram = isMouseTracking || terminal.isAlternateScreen
             if (deferForSyncOutput(terminal)) {
                 return@withTerminal FrameResult.DEFERRED
             }
@@ -363,7 +379,7 @@ internal class TerminalController(
             if (!changed) {
                 return@withTerminal FrameResult.UNCHANGED
             }
-            kittyImages.update(terminal, render)
+            kittyImages.update(session, render.kittyPlacements)
             selectionActive = terminal.hasSelection
             selectionEnds = if (selectionActive) {
                 terminal.selectionBounds()?.let { Cell(it[0], it[1]) to Cell(it[2], it[3]) }
@@ -376,6 +392,7 @@ internal class TerminalController(
             syncBlink()
             scheduleAccessibilityText()
             frame++
+            if (render.gridChanged) gridFrame++
             FrameResult.UPDATED
         } ?: FrameResult.UNCHANGED
     }
@@ -389,7 +406,7 @@ internal class TerminalController(
             syncOutputSince = null
             return false
         }
-        val since = syncOutputSince ?: TimeSource.Monotonic.markNow().also { syncOutputSince = it }
+        val since = syncOutputSince ?: timeSource.markNow().also { syncOutputSince = it }
         return since.elapsedNow().inWholeMilliseconds < SYNC_OUTPUT_TIMEOUT_MS
     }
 
@@ -399,7 +416,8 @@ internal class TerminalController(
         if (!accessibilityEnabled || accessibilityJob?.isActive == true) return
         accessibilityJob = scope.launch {
             delay(ACCESSIBILITY_TEXT_DELAY)
-            accessibilityText = session?.withTerminal { it.viewportText() }
+            // During a resize the text stays; the frame after it schedules the text again.
+            if (session?.isResizing != true) accessibilityText = session?.withTerminal { it.viewportText() }
         }
     }
 
@@ -453,17 +471,42 @@ internal class TerminalController(
 
     // Input
 
-    /** Returns whether [bytes] went to the session. */
-    private fun send(bytes: ByteArray, typed: Boolean = false): Boolean {
-        val session = session ?: return false
+    /**
+     * Runs [block] with the session's terminal at once, or, while a resize holds the terminal, once the resize is done,
+     * in the order of the calls (see [GhosttyTerminalSession.withTerminalInOrder]). Input goes through here, so the
+     * main thread does not wait for a resize, and what the user typed during one reaches the program after it, in
+     * order. The block does not run if another session is shown by then.
+     */
+    private fun inOrder(block: (GhosttyTerminalSession, GhosttyTerminal) -> Unit) {
+        val session = session ?: return
+        session.withTerminalInOrder { terminal -> if (this.session === session) block(session, terminal) }
+    }
+
+    /**
+     * Runs [block] with the session's terminal, unless a resize holds it; returns null then, and without a session. A
+     * gesture on cells of the last frame goes through here, since those cells move once the resize is done.
+     */
+    private fun <T> withFreeTerminal(block: (GhosttyTerminal) -> T): T? {
+        val session = session ?: return null
+        if (session.isResizing) return null
+        return session.withTerminal(block)
+    }
+
+    /** Sends [bytes] the user typed to [session], whose [terminal] the caller holds. Returns whether they went. */
+    private fun send(
+        session: GhosttyTerminalSession,
+        terminal: GhosttyTerminal,
+        bytes: ByteArray,
+        typed: Boolean = false,
+    ): Boolean {
         if (bytes.isEmpty()) return false
         if (session.isFinished) {
             onFinishedSessionKey()
             return false
         }
-        if (selectionActive) clearSelection()
+        if (selectionActive) clearSelection(terminal)
         if (!render.scrollbar.isAtBottom || !followsBottom) {
-            scrollToBottom()
+            scrollToBottom(terminal)
         }
         holdBlinkSolid()
         if (typed) session.sendTypedInput(bytes) else session.sendRawInput(bytes)
@@ -472,37 +515,50 @@ internal class TerminalController(
 
     fun sendText(text: String) {
         if (text.isEmpty()) return
-        val stickyMods = stickyMods()
-        if (stickyMods != 0 && text.length == 1) {
-            val char = text[0]
+        // Modifiers apply to one key, so text of several characters goes as it is and ends them too.
+        val stickyMods = takeStickyMods()
+        inOrder { session, terminal ->
             // ghostty's ctrlSeq (src/input/key_encode.zig) maps a one-byte
             // utf8 argument to its C0 byte when the logical key has none.
-            val bytes = session?.withTerminal { terminal ->
+            val bytes = text.singleOrNull()?.takeIf { stickyMods != 0 }?.let { char ->
                 encodeKeyTap(terminal, keyForChar(char), stickyMods, char.lowercaseChar().code, text)
             }
             if (bytes != null) {
-                state.stickyModifiers?.consumeModifiers()
-                send(bytes)
-                return
+                send(session, terminal, bytes)
+            } else {
+                send(session, terminal, text.encodeToByteArray(), typed = true)
             }
         }
-        // Modifiers apply to one key, so text of several characters goes as it is and ends them.
-        if (stickyMods != 0) state.stickyModifiers?.consumeModifiers()
-        send(text.encodeToByteArray(), typed = true)
+    }
+
+    /**
+     * Text the keyboard committed. Text of several characters with a C0 control character or DEL, such as a clip with
+     * line breaks or one that ends in Ctrl+O that the keyboard inserts from the clipboard, goes as a paste: bracketed,
+     * with the control characters a paste may not carry replaced, and after the user confirms when it could run
+     * commands by itself.
+     */
+    fun commitText(text: String) {
+        when {
+            text.isEmpty() -> {}
+            text.length > 1 && text.any { it < ' ' || it == '\u007F' } -> pasteText(text)
+            else -> sendText(text)
+        }
     }
 
     fun sendKey(key: GhosttyKey, mods: Int = 0, text: String? = null) {
-        val stickyMods = stickyMods()
-        val bytes = session?.withTerminal {
-            encodeKeyTap(it, key, mods or stickyMods, text?.singleOrNull()?.code ?: 0, text)
-        } ?: return
-        if (stickyMods != 0) {
-            state.stickyModifiers?.consumeModifiers()
+        val allMods = mods or takeStickyMods()
+        inOrder { session, terminal ->
+            encodeKeyTap(terminal, key, allMods, text?.singleOrNull()?.code ?: 0, text)
+                ?.let { send(session, terminal, it) }
         }
-        send(bytes)
     }
 
-    private fun stickyMods(): Int = state.stickyModifiers?.currentMods() ?: 0
+    /** The sticky modifiers, which apply to the next key only, so they end here. */
+    private fun takeStickyMods(): Int {
+        val mods = state.stickyModifiers?.currentMods() ?: 0
+        if (mods != 0) state.stickyModifiers?.consumeModifiers()
+        return mods
+    }
 
     private fun encodeKeyTap(
         terminal: GhosttyTerminal,
@@ -550,18 +606,28 @@ internal class TerminalController(
             return true
         }
         val stickyMods = if (action == GhosttyKeyAction.PRESS && !key.isModifier) {
-            stickyMods()
+            state.stickyModifiers?.currentMods() ?: 0
         } else {
             0
         }
-        val bytes = session.withTerminal {
-            it.encodeKey(key, action, mods or stickyMods, text, unshiftedCodepoint, composing)
-        } ?: return false
-        if (stickyMods != 0) {
-            state.stickyModifiers?.consumeModifiers()
+        if (session.defersTerminal) {
+            // The key is encoded once the resize is done. A key the terminal has no use for encodes to nothing, so
+            // it goes on to the system at once, as it does without a resize.
+            if (key == GhosttyKey.UNIDENTIFIED && text == null) return false
+            if (stickyMods != 0) state.stickyModifiers?.consumeModifiers()
+            inOrder { inOrderSession, terminal ->
+                terminal.encodeKey(key, action, mods or stickyMods, text, unshiftedCodepoint, composing)
+                    ?.let { send(inOrderSession, terminal, it) }
+            }
+            return true
         }
-        send(bytes)
-        return true
+        return session.withTerminal { terminal ->
+            val bytes = terminal.encodeKey(key, action, mods or stickyMods, text, unshiftedCodepoint, composing)
+                ?: return@withTerminal false
+            if (stickyMods != 0) state.stickyModifiers?.consumeModifiers()
+            send(session, terminal, bytes)
+            true
+        } ?: false
     }
 
     fun setComposing(text: String?) {
@@ -598,45 +664,76 @@ internal class TerminalController(
 
     // Clipboard
 
+    /**
+     * Pastes the clipboard, or hands its file to [GhosttyTerminalState.onReceiveContent]. A text file on the clipboard
+     * is read on a background thread, up to [MAX_PASTE_BYTES].
+     */
     fun paste() {
         val receive = state.onReceiveContent
         val file = if (receive != null) clipboard.getFile() else null
-        if (receive != null && file != null) receive(GhosttyContent(file) {})
-        else pasteText(clipboard.getText() ?: return)
-    }
-
-    /** Pastes [text], asking first when it could run commands by itself; see [GhosttyTerminalState.pasteText]. */
-    fun pasteText(text: String, onPasted: (() -> Unit)? = null) {
-        if (text.isEmpty()) return
-        val safe = session?.withTerminal { it.isPasteSafe(text) } ?: return
-        if (safe) {
-            sendPaste(text, onPasted)
-        } else {
-            state.dialogRequest = GhosttyTerminalState.DialogRequest.UnsafePaste { sendPaste(text, onPasted) }
+        if (receive != null && file != null) {
+            receive(GhosttyContent(file) {})
+            return
+        }
+        val text = clipboard.getText()
+        if (text != null) {
+            pasteText(text, fromClipboard = true, onPasted = null)
+            return
+        }
+        scope.launch {
+            val bytes = withContext(Dispatchers.IO) { clipboard.readTextFile(MAX_PASTE_BYTES + 1) } ?: return@launch
+            if (bytes.size > MAX_PASTE_BYTES) {
+                showMessage(R.string.ghostty_paste_too_long)
+            } else {
+                pasteText(bytes.decodeToString(), fromClipboard = true, onPasted = null)
+            }
         }
     }
 
-    private fun sendPaste(text: String, onPasted: (() -> Unit)?) {
-        val bytes = session?.withTerminal { it.encodePaste(text) } ?: return
-        if (send(bytes)) onPasted?.invoke()
+    /** Pastes [text], asking first when it could run commands by itself; see [GhosttyTerminalState.pasteText]. */
+    fun pasteText(text: String, onPasted: (() -> Unit)? = null) = pasteText(text, fromClipboard = false, onPasted)
+
+    private fun pasteText(text: String, fromClipboard: Boolean, onPasted: (() -> Unit)?) {
+        if (text.isEmpty()) return
+        inOrder { session, terminal ->
+            if (terminal.isPasteSafe(text)) {
+                sendPaste(session, terminal, text, fromClipboard, onPasted)
+            } else {
+                state.dialogRequest = GhosttyTerminalState.DialogRequest.UnsafePaste {
+                    inOrder { confirmedSession, confirmedTerminal ->
+                        sendPaste(confirmedSession, confirmedTerminal, text, fromClipboard, onPasted)
+                    }
+                }
+            }
+        }
     }
 
-    fun copySelection() {
-        val session = session ?: return
-        val text = session.withTerminal { it.selectionText(MAX_COPY_BYTES) }
+    private fun sendPaste(
+        session: GhosttyTerminalSession,
+        terminal: GhosttyTerminal,
+        text: String,
+        fromClipboard: Boolean,
+        onPasted: (() -> Unit)?,
+    ) {
+        val bytes = terminal.encodePaste(text, fromClipboard) ?: return
+        if (send(session, terminal, bytes)) onPasted?.invoke()
+    }
+
+    fun copySelection() = inOrder { _, terminal ->
+        val text = terminal.selectionText(MAX_COPY_BYTES)
         if (text == null) {
-            if (session.withTerminal { it.hasSelection } == true) showMessage(R.string.ghostty_copy_too_long)
-            return
+            if (terminal.hasSelection) showMessage(R.string.ghostty_copy_too_long)
+            return@inOrder
         }
         try {
             clipboard.setText(text)
         } catch (e: Exception) {
             logError(TAG, "clipboard write failed", e)
             showMessage(R.string.ghostty_copy_failed)
-            return
+            return@inOrder
         }
         confirmCopy()
-        clearSelection()
+        clearSelection(terminal)
     }
 
     /** Android 13 and later show what was copied by themselves. */
@@ -648,21 +745,21 @@ internal class TerminalController(
 
     /** Selects the word at a cell; without one, clears the selection. */
     fun selectWord(column: Int, row: Int): Boolean {
-        val selected = session?.withTerminal { terminal ->
+        val selected = withFreeTerminal { terminal ->
             terminal.selectWord(column, row).also { if (!it) terminal.clearSelection() }
-        } ?: false
+        } ?: return false
         selectionActive = selected
         requestFrame()
         return selected
     }
 
     /** The first and last selected cells now, which [selectionEnds] has only after the next frame. */
-    fun currentSelectionEnds(): Pair<Cell, Cell>? = session?.withTerminal { terminal ->
+    fun currentSelectionEnds(): Pair<Cell, Cell>? = withFreeTerminal { terminal ->
         terminal.selectionBounds()?.let { Cell(it[0], it[1]) to Cell(it[2], it[3]) }
     }
 
-    fun selectAll() {
-        if (session?.withTerminal { it.selectAll() } == true) {
+    fun selectAll() = inOrder { _, terminal ->
+        if (terminal.selectAll()) {
             selectionActive = true
             requestFrame()
         }
@@ -695,7 +792,7 @@ internal class TerminalController(
     fun dragSelectionTo(position: Offset) {
         val drag = selectionDrag ?: return
         drag.finger = position
-        session?.withTerminal { selectToFinger(it, drag) }
+        withFreeTerminal { selectToFinger(it, drag) }
         requestFrame()
     }
 
@@ -765,7 +862,13 @@ internal class TerminalController(
     }
 
     fun clearSelection() {
-        session?.withTerminal { it.clearSelection() }
+        selectionActive = false
+        hideTextToolbar()
+        inOrder { _, terminal -> clearSelection(terminal) }
+    }
+
+    private fun clearSelection(terminal: GhosttyTerminal) {
+        terminal.clearSelection()
         selectionActive = false
         hideTextToolbar()
         requestFrame()
@@ -851,7 +954,7 @@ internal class TerminalController(
     // Links
 
     /** The link under a cell: an OSC 8 hyperlink, or a URL in the text when detection is enabled. */
-    fun linkAt(cell: Cell): String? = session?.withTerminal { it.hyperlinkAt(cell.column, cell.row) }
+    fun linkAt(cell: Cell): String? = withFreeTerminal { it.hyperlinkAt(cell.column, cell.row) }
         ?: if (state.urlDetectionEnabled) {
             detectUrlAt(cell)
         } else {
@@ -918,17 +1021,21 @@ internal class TerminalController(
 
     // Scrolling and mouse
 
-    val isMouseTracking: Boolean
-        get() = session?.withTerminal { it.isMouseTracking } ?: false
+    /**
+     * Whether the program reads the mouse, as of the last frame, so pointer input goes by what is on screen and does
+     * not wait for a resize.
+     */
+    var isMouseTracking = false
+        private set
 
-    /** Whether the program, rather than the scrollback, takes scroll gestures. */
-    val scrollsProgram: Boolean
-        get() = session?.withTerminal { it.isAlternateScreen || it.isMouseTracking } ?: false
+    /** Whether the program, rather than the scrollback, takes scroll gestures, as of the last frame. */
+    var scrollsProgram = false
+        private set
 
-    fun sendMouse(action: GhosttyMouseAction, button: GhosttyMouseButton?, cell: Cell, mods: Int = 0) {
-        val bytes = session?.withTerminal { it.encodeMouse(action, button, cell.column, cell.row, mods) } ?: return
-        session?.sendRawInput(bytes)
-    }
+    fun sendMouse(action: GhosttyMouseAction, button: GhosttyMouseButton?, cell: Cell, mods: Int = 0) =
+        inOrder { session, terminal ->
+            terminal.encodeMouse(action, button, cell.column, cell.row, mods)?.let(session::sendRawInput)
+        }
 
     /**
      * Scrolls by [deltaRows]: as wheel reports when the program tracks the mouse, as arrow keys on the alternate
@@ -936,9 +1043,8 @@ internal class TerminalController(
      */
     fun scrollContent(deltaRows: Int, at: Cell) {
         if (deltaRows == 0) return
-        val session = session ?: return
         val cellHeight = glyphs?.cellHeight?.toFloat() ?: return
-        session.withTerminal { terminal ->
+        inOrder { session, terminal ->
             when {
                 terminal.isMouseTracking -> {
                     val button = if (deltaRows > 0) GhosttyMouseButton.WHEEL_DOWN else GhosttyMouseButton.WHEEL_UP
@@ -966,10 +1072,10 @@ internal class TerminalController(
      * went nowhere, for the next call to add to.
      */
     fun scrollBy(pixels: Float, at: Cell): Float {
-        val session = session ?: return 0f
+        if (session == null) return 0f
         val cellHeight = glyphs?.cellHeight?.toFloat() ?: return 0f
         if (!scrollsProgram) {
-            session.withTerminal { scrollScrollback(it, pixels) }
+            inOrder { _, terminal -> scrollScrollback(terminal, pixels) }
             return 0f
         }
         val rows = (pixels / cellHeight).toInt()
@@ -979,7 +1085,7 @@ internal class TerminalController(
 
     private fun scrollViewport(deltaRows: Int) {
         val cellHeight = glyphs?.cellHeight?.toFloat() ?: return
-        session?.withTerminal { scrollScrollback(it, deltaRows * cellHeight) }
+        inOrder { _, terminal -> scrollScrollback(terminal, deltaRows * cellHeight) }
     }
 
     /**
@@ -1016,8 +1122,10 @@ internal class TerminalController(
         return moved
     }
 
-    fun scrollToBottom() {
-        session?.withTerminal { it.scrollToBottom() }
+    fun scrollToBottom() = inOrder { _, terminal -> scrollToBottom(terminal) }
+
+    private fun scrollToBottom(terminal: GhosttyTerminal) {
+        terminal.scrollToBottom()
         followsBottom = true
         requestFrame()
     }
@@ -1027,19 +1135,16 @@ internal class TerminalController(
      * top padding at the top of the scrollback, above the bottom padding at the bottom, and lined up with the view in
      * between.
      */
-    fun scrollTo(row: Long) {
-        val session = session ?: return
-        session.withTerminal { terminal ->
-            val before = terminal.scrollbar
-            val upper = (before.total - before.length).fastCoerceAtLeast(0L)
-            val target = row.fastCoerceIn(0L, max(0L, upper))
-            terminal.scroll((target - before.offset).toInt())
-            val after = terminal.scrollbar
-            val range = overscrollRange(after)
-            // gridTop stays until the frame that reads the new viewport, so the old rows do not show at its offset.
-            overscroll = if (!after.isAtBottom && after.offset == 0L) range.endInclusive else range.start
-            followsBottom = after.isAtBottom
-        }
+    fun scrollTo(row: Long) = inOrder { _, terminal ->
+        val before = terminal.scrollbar
+        val upper = (before.total - before.length).fastCoerceAtLeast(0L)
+        val target = row.fastCoerceIn(0L, max(0L, upper))
+        terminal.scroll((target - before.offset).toInt())
+        val after = terminal.scrollbar
+        val range = overscrollRange(after)
+        // gridTop stays until the frame that reads the new viewport, so the old rows do not show at its offset.
+        overscroll = if (!after.isAtBottom && after.offset == 0L) range.endInclusive else range.start
+        followsBottom = after.isAtBottom
         state.onUserScrolled()
         requestFrame()
     }
@@ -1110,7 +1215,7 @@ internal class TerminalController(
      * which show in part while the scrollback moves by pixels, when that row exists.
      */
     fun selectionCellAt(position: Offset): Cell =
-        session?.withTerminal { selectionCellAt(it, position, 0) } ?: cellAt(position)
+        withFreeTerminal { selectionCellAt(it, position, 0) } ?: cellAt(position)
 
     /** Like [selectionCellAt], for the cell [biasRows] rows above [position]. */
     private fun selectionCellAt(terminal: GhosttyTerminal, position: Offset, biasRows: Int): Cell {
@@ -1165,6 +1270,8 @@ internal class TerminalController(
         /** At most 512 KB as UTF-16, well inside the 1 MB that one Binder call on Android can carry. */
         const val MAX_COPY_BYTES = 256 * 1024
 
+        val BELL_HAPTIC_INTERVAL = 300.milliseconds
+
         val OPENABLE_LINK_SCHEMES = setOf("http", "https", "mailto")
 
         const val NO_FRAME = Long.MIN_VALUE
@@ -1179,35 +1286,5 @@ internal class TerminalController(
     }
 }
 
-/** Kitty graphics images as bitmaps, kept by image generation up to a total pixel budget. */
-private class KittyImageCache {
-    private val images = LinkedHashMap<Long, ImageBitmap>(16, 0.75f, true)
-    private var pixels = 0L
-
-    operator fun get(generation: Long): ImageBitmap? = images[generation]
-
-    fun update(terminal: GhosttyTerminal, render: GhosttyRenderState) {
-        for (placement in render.kittyPlacements) {
-            if (placement.imageGeneration in images) continue
-            val image = terminal.kittyImage(placement.imageId) ?: continue
-            images[placement.imageGeneration] = imageBitmapOf(image.width, image.height, image.pixels)
-            pixels += image.width.toLong() * image.height
-        }
-        val iterator = images.entries.iterator()
-        while (pixels > MAX_PIXELS && iterator.hasNext()) {
-            val bitmap = iterator.next().value
-            pixels -= bitmap.width.toLong() * bitmap.height
-            iterator.remove()
-        }
-    }
-
-    fun clear() {
-        images.clear()
-        pixels = 0
-    }
-
-    private companion object {
-        /** 64 MiB of ARGB pixels. */
-        const val MAX_PIXELS = 16L * 1024 * 1024
-    }
-}
+/** The largest text file on the clipboard that Paste reads, in bytes. */
+internal const val MAX_PASTE_BYTES = 1024 * 1024

@@ -17,6 +17,15 @@ description: How the terminal is drawn and how it looks. Covers how `:ghostty` s
   as `█` fill the cell only if the font's glyph spans its whole line height. In several fonts it
   does not, so stacked blocks (Claude Code's logo, for example) show thin gaps between rows. The
   fix is a change in `AndroidGlyphPainter`.
+- The grid and the overlay (the cursor, input method composition, the password padlock and the
+  selection handles) are separate layers. The grid draws again on `gridFrame`, which changes only
+  when `GhosttyRenderState.gridChanged`, and the overlay on every update. So a cursor move along a
+  row or a blink draws only the overlay. Ghostty marks both rows dirty when the cursor moves to
+  another row, so that move draws the grid too. Each draw of the grid draws every cell it read.
+- Kitty images load on a background thread into `KittyImageCache`, which keeps 16M pixels of
+  images (`GhosttyKittyPlacement.MAX_IMAGE_PIXELS`, `max_image_pixels` in `kitty.zig`). An image
+  the frame places is not evicted for another one. An image that does not fit next to the other
+  placed ones is not drawn.
 
 ## Font fallback
 

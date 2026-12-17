@@ -48,6 +48,9 @@ internal object GhosttyVt {
     /** Returns the in-band size report (mode 2048) for the new size, if the program asked for one. */
     external fun nativeResize(handle: Long, cols: Int, rows: Int, cellWidthPx: Int, cellHeightPx: Int): ByteArray?
 
+    /** `[columns, rows]` of the terminal. */
+    external fun nativeSize(handle: Long): IntArray?
+
     external fun nativeTakeEventFlags(handle: Long): Int
 
     external fun nativeGetTitle(handle: Long): ByteArray?
@@ -92,11 +95,16 @@ internal object GhosttyVt {
     /** With [full], every row is written, not only those changed since the last snapshot. */
     external fun nativeSnapshot(handle: Long, buffer: ByteBuffer, full: Boolean): Int
 
-    const val KITTY_PLACEMENT_LONGS = 13
+    const val KITTY_PLACEMENT_LONGS = 15
 
     external fun nativeKittyPlacements(handle: Long): LongArray?
 
-    external fun nativeKittyImage(handle: Long, imageId: Int): IntArray?
+    /**
+     * The ARGB pixels of the image's current frame, or null when the image is gone, its generation is no longer
+     * [generation], its pixels have not all arrived, or it is too large to draw. Throws [OutOfMemoryError] when the
+     * pixels do not fit in memory.
+     */
+    external fun nativeKittyImage(handle: Long, imageId: Int, generation: Long): IntArray?
 
     const val KEY_ACTION_RELEASE = 0
     const val KEY_ACTION_PRESS = 1
@@ -159,5 +167,6 @@ internal object GhosttyVt {
 
     external fun nativeIsPasteSafe(handle: Long, data: ByteArray): Boolean
 
-    external fun nativeEncodePaste(handle: Long, data: ByteArray): ByteArray?
+    /** With [fromClipboard], a program that set mode 5522 gets a Kitty paste event in place of the text. */
+    external fun nativeEncodePaste(handle: Long, data: ByteArray, fromClipboard: Boolean): ByteArray?
 }

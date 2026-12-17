@@ -103,7 +103,8 @@ public class GhosttyTerminalState {
 
     /**
      * Pastes [text], asking first when it could run commands by itself. [onPasted] runs on the main thread right after
-     * the paste went to the session: at once for a safe paste, and after the user confirms for an unsafe one. It does
+     * the paste went to the session: at once for a safe paste, and after the user confirms for an unsafe one. While the
+     * terminal rewraps its scrollback for a new width, the paste, like typed keys, waits until that is done. It does
      * not run when the user cancels, when [text] is empty, or when no session is shown.
      */
     public fun pasteText(text: String, onPasted: (() -> Unit)? = null) {

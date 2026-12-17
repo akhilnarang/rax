@@ -188,7 +188,7 @@ public fun GhosttyTerminal(
             .terminalPointerInput(controller, focusRequester, decay)
             .then(if (magnifying) Modifier.selectionMagnifier { controller.magnifierCenter } else Modifier)
             .drawBehind {
-                controller.frame
+                controller.gridFrame
                 drawTerminalBackground(controller)
             }
             .drawWithContent {
@@ -204,24 +204,27 @@ public fun GhosttyTerminal(
             },
     ) {
         // The grid and the overlay have their own layers, so a change of the grid's offset only moves them, and a
-        // cursor blink draws only the overlay.
-        GridLayer(controller) { drawTerminal(controller) }
-        GridLayer(controller) { drawTerminalOverlay(controller, handleColor) }
+        // cursor blink or a cursor move draws only the overlay.
+        GridLayer(controller) {
+            controller.gridFrame
+            drawTerminal(controller)
+        }
+        GridLayer(controller) {
+            controller.frame
+            drawTerminalOverlay(controller, handleColor)
+        }
         TerminalContextMenu(controller)
     }
 }
 
-/** A layer that moves with the grid and draws again on each frame of the terminal. */
+/** A layer that moves with the grid. [draw] reads the frame counter it draws again on. */
 @Composable
 private fun BoxScope.GridLayer(controller: TerminalController, draw: DrawScope.() -> Unit) {
     Spacer(
         Modifier
             .matchParentSize()
             .graphicsLayer { translationY = controller.gridTop }
-            .drawBehind {
-                controller.frame
-                draw()
-            },
+            .drawBehind(draw),
     )
 }
 

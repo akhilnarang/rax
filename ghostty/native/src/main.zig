@@ -303,6 +303,12 @@ const natives = struct {
         return optionalBytes(env, s.pty_out.items);
     }
 
+    /// `[columns, rows]` of the terminal.
+    pub fn nativeSize(env: *jni.Env, _: jni.Object, handle: i64) jni.IntArray {
+        const t = &session(handle).terminal;
+        return env.newIntArray(&[_]i32{ t.cols, t.rows });
+    }
+
     pub fn nativeTakeEventFlags(_: *jni.Env, _: jni.Object, handle: i64) jni.Int {
         const s = session(handle);
         defer s.pending_events = 0;
@@ -469,10 +475,30 @@ const natives = struct {
         return env.newLongArray(std.mem.bytesAsSlice(i64, std.mem.sliceAsBytes(list)));
     }
 
-    pub fn nativeKittyImage(env: *jni.Env, _: jni.Object, handle: i64, image_id: jni.Int) jni.IntArray {
-        const pixels = (kitty.imageArgb(session(handle), alloc, @bitCast(image_id)) catch return null) orelse return null;
-        defer alloc.free(pixels);
-        return env.newIntArray(pixels);
+    /// The ARGB pixels of an image's current frame, or null when it has no
+    /// frame of `generation` (see `kitty.frame`). When the array does not
+    /// fit in memory, the Java caller gets an OutOfMemoryError.
+    pub fn nativeKittyImage(
+        env: *jni.Env,
+        _: jni.Object,
+        handle: i64,
+        image_id: jni.Int,
+        generation: i64,
+    ) jni.IntArray {
+        const frame = kitty.frame(session(handle), @bitCast(image_id), @bitCast(generation)) orelse return null;
+        const count = frame.pixelCount();
+        const array = env.call("NewIntArray", .{@as(jni.Size, @intCast(count))}) orelse return null;
+        // Converted in parts on the stack, so the array is the only copy of the image.
+        var buf: [4096]i32 = undefined;
+        var first: usize = 0;
+        while (first < count) {
+            const part = buf[0..@min(buf.len, count - first)];
+            frame.argb(first, part);
+            const start: jni.Size = @intCast(first);
+            env.call("SetIntArrayRegion", .{ array, start, @as(jni.Size, @intCast(part.len)), part.ptr });
+            first += part.len;
+        }
+        return @ptrCast(array);
     }
 
     /// `key` is a `GhosttyKey` ordinal and `action` a ghostty
@@ -630,12 +656,21 @@ const natives = struct {
         return boolean(vt.input.isSafePasteWith(bytes, .fromTerminal(&s.terminal)));
     }
 
-    pub fn nativeEncodePaste(env: *jni.Env, _: jni.Object, handle: i64, data: jni.ByteArray) jni.ByteArray {
+    /// With `from_clipboard`, a program that set mode 5522 gets a Kitty
+    /// paste event in place of the text, and reads the clipboard itself.
+    pub fn nativeEncodePaste(
+        env: *jni.Env,
+        _: jni.Object,
+        handle: i64,
+        data: jni.ByteArray,
+        from_clipboard: jni.Boolean,
+    ) jni.ByteArray {
         const s = session(handle);
         const text = env.byteArrayAlloc(alloc, data) catch return null;
         defer alloc.free(text);
         s.pty_out.clearRetainingCapacity();
         const written = s.stream.handler.paste(.{
+            .source = if (from_clipboard != 0) .{ .clipboard = .standard } else .text,
             .contents = .{ .memory = &.{.{ .mime = "text/plain", .data = text }} },
             .allow_unsafe = true,
         }) catch return null;

@@ -63,6 +63,31 @@ class GhosttyRenderStateTest {
     }
 
     @Test
+    fun aMoveOfTheCursorAloneLeavesTheGrid() {
+        val state = GhosttyRenderState()
+        write("prompt")
+        assertTrue(update(state))
+        assertTrue(state.gridChanged, "the first update reads every row")
+
+        // Arrow keys along a prompt, and a cursor that hides or changes shape. A move to another row marks both rows
+        // dirty in Ghostty, which splits text runs at the cursor.
+        for (move in listOf("\u001b[D", "\u001b[2D", "\u001b[C", "\u001b[?25l", "\u001b[?25h", "\u001b[5 q")) {
+            write(move)
+            assertTrue(update(state), move)
+            assertFalse(state.gridChanged, move)
+        }
+
+        write("x")
+        assertTrue(update(state))
+        assertTrue(state.gridChanged, "a typed character")
+        session.withTerminal { it.selectWord(0, 0) }
+        update(state)
+        assertTrue(state.gridChanged, "a selection")
+        assertFalse(update(state))
+        assertFalse(state.gridChanged, "nothing changed")
+    }
+
+    @Test
     fun graphemeClusterJoinsZwjSequenceIntoOneCell() {
         val family = "👨‍👩‍👧"
         val clustering = GhosttyTerminalSession(

@@ -23,6 +23,10 @@ MIT, see `LICENSE`), Kotlin bindings for Ghostty's libghostty-vt, with these cha
 - A resize from `GhosttyTerminal` that changes the column count rewraps the scrollback on a
   background thread (`GhosttyTerminalSession.resizeInBackground`). The last frame stays on screen
   until it is done, and the transport gets the size after the terminal has it.
+- While a rewrap holds the terminal, keys, pastes, mouse reports, scrolls and copies wait in a
+  queue (`GhosttyTerminalSession.withTerminalInOrder`) and run in order once it is done, so the
+  main thread stays free. A long press or a selection drag on the last frame does nothing, since
+  its cells move. Pointer input reads the mouse and alternate screen modes from the last frame.
 - With `GhosttyTerminalSession.Options.sizeFromTransport`, the program's side decides the
   terminal's size, as when another program sizes the same terminal. A size from `GhosttyTerminal`
   then goes to the transport only, and the terminal changes size through
@@ -43,6 +47,19 @@ MIT, see `LICENSE`), Kotlin bindings for Ghostty's libghostty-vt, with these cha
   in the band the finger is.
 - `GhosttyTerminalState.pasteText` takes `onPasted`, which runs once the paste went out,
   `focusTerminal` is public, and `GhosttyDialogs` takes the colours of its buttons.
+- Text a keyboard commits that is longer than one character and holds a C0 control character or
+  DEL, such as a clip it inserts, goes through the paste path like Paste does.
+- `GhosttyTerminal.encodePaste` takes `fromClipboard`, which only Paste sets. A program that set
+  mode 5522 gets a Kitty paste event only for such a paste, and only from a session that answers
+  clipboard reads (`repliesToProgram`). Other pastes send the text.
+- Paste reads a text file on the clipboard on a background thread, up to 1 MiB
+  (`GhosttyClipboard.readTextFile`).
+- Kitty images load on a background thread (`KittyImageCache`). An image that the frame places is
+  not evicted for another one, and one that does not fit next to the other placed ones is not
+  drawn.
+- The grid's layer draws again only when the grid changes (`GhosttyRenderState.gridChanged`). A
+  move or blink of the cursor draws only the overlay.
+- The bell vibrates at most once in 300 ms, and only while the terminal's lifecycle is started.
 - `build-native.sh` builds the native part, in place of the upstream Gradle plugin, for arm64-v8a
   and x86_64 at API level 29, with `ReleaseFast`.
 - The unit tests run on the JVM against a build of the JNI library for the computer that runs

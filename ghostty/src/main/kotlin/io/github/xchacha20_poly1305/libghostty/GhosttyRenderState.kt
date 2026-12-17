@@ -78,6 +78,13 @@ public class GhosttyRenderState {
     public var kittyPlacements: List<GhosttyKittyPlacement> = emptyList()
         private set
 
+    /**
+     * Whether the last [update] changed the grid: its rows, size, default colors or image placements. It is false
+     * when only the cursor or the password state changed.
+     */
+    public var gridChanged: Boolean = false
+        private set
+
     private var buffer = ByteBuffer.allocateDirect(0)
 
     /** A new state has seen no rows yet, whatever the terminal already reported to an earlier renderer. */
@@ -135,6 +142,7 @@ public class GhosttyRenderState {
         selectionForeground: Int? = null,
     ): Boolean {
         var changed = false
+        gridChanged = false
         while (true) {
             if (buffer.capacity() < HEADER_BYTES) {
                 buffer = allocate(HEADER_BYTES)
@@ -153,6 +161,7 @@ public class GhosttyRenderState {
         val placements = readKittyPlacements(terminal)
         val placementsChanged = placements != kittyPlacements
         kittyPlacements = placements
+        gridChanged = gridChanged || placementsChanged
         return changed || placementsChanged
     }
 
@@ -190,16 +199,21 @@ public class GhosttyRenderState {
         val newRowsAbove = buffer.int
         val newRowsBelow = buffer.int
 
-        val changed = dirty and RENDER_DIRTY_MASK != DIRTY_FALSE
-                || newCursorColumn != cursorColumn
+        val grid = dirty and RENDER_DIRTY_MASK != DIRTY_FALSE
+                || snapshotColumns != columns
+                || snapshotRows != rows
+                || newRowsAbove != rowsAbove
+                || newRowsBelow != rowsBelow
+                || newBackground != defaultBackground
+                || newForeground != defaultForeground
+        val cursor = newCursorColumn != cursorColumn
                 || newCursorRow != cursorRow
                 || newCursorStyle != cursorStyle
                 || newCursorVisible != cursorVisible
                 || newCursorBlinking != cursorBlinking
                 || newCursorColor != cursorColor
                 || newPasswordInput != passwordInput
-                || newRowsAbove != rowsAbove
-                || newRowsBelow != rowsBelow
+        gridChanged = gridChanged || grid
         resize(snapshotColumns, snapshotRows)
         rowsAbove = newRowsAbove
         rowsBelow = newRowsBelow
@@ -213,7 +227,7 @@ public class GhosttyRenderState {
         cursorColor = newCursorColor
         passwordInput = newPasswordInput
         repeat(rowCount) { readRow(buffer, selectionBackground, selectionForeground) }
-        return changed
+        return grid || cursor
     }
 
     private fun resize(newColumns: Int, newRows: Int) {
@@ -307,6 +321,8 @@ public class GhosttyRenderState {
                 sourceWidth = data[i + 10].toInt(),
                 sourceHeight = data[i + 11].toInt(),
                 z = data[i + 12].toInt(),
+                imageWidth = data[i + 13].toInt(),
+                imageHeight = data[i + 14].toInt(),
             )
         }
     }
@@ -379,4 +395,15 @@ public data class GhosttyKittyPlacement(
     val sourceWidth: Int,
     val sourceHeight: Int,
     val z: Int,
-)
+    /** The size of the whole image in pixels. */
+    val imageWidth: Int,
+    val imageHeight: Int,
+) {
+    public val imagePixels: Long
+        get() = imageWidth.toLong() * imageHeight
+
+    public companion object {
+        /** The most pixels an image may have to be drawn; `max_image_pixels` in kitty.zig. */
+        public const val MAX_IMAGE_PIXELS: Long = 16L * 1024 * 1024
+    }
+}

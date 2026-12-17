@@ -192,11 +192,13 @@ pane of the tiled layer fills it, and a zoomed floating pane shows alone, as in 
 
 - A session can be shown by one `GhosttyTerminal` at a time. Attaching it to a second one throws
   "session is already attached to another host".
-- `close()` frees the native terminal later, on the main thread.
+- `close()` frees the native terminal later, on the main thread, after a rewrap under way.
 - When the terminal gets another column count, the scrollback rewraps on a background thread.
-  Until it is done, the view keeps its last frame, and calls on the main thread that need the
-  terminal, such as keys, wait for it.
+  Until it is done, the view keeps its last frame. Keys, pastes, mouse reports, scrolls and copies
+  wait in a queue and go in order once it is done, and the main thread stays free. A long press
+  or a selection drag meanwhile does nothing, since the cells of the last frame move.
+  `withTerminal` and the calls that return the terminal's text still wait.
 - A session made with `sizeFromTransport` gives its view no new frame for up to half a second
-  after it attaches, until the transport gave it the view's size, so a frame at another size does
-  not flash.
+  after it attaches, until its terminal has the view's grid, from the start or from the
+  transport, so a frame at another size does not flash.
 - `TerminalPreview` in the settings makes its own sessions, apart from any pane.

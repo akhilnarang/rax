@@ -8,6 +8,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertContains
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -43,6 +44,11 @@ class GhosttySnapshotTest {
         assertContains(screen, "line 300 colour 4 bold")
         assertContains(screen, "truecolor ── ██ done")
         assertFalse("line 001" in screen)
+    }
+
+    @Test
+    fun takesItsSizeFromTheSnapshot() = restored { session ->
+        assertEquals(80 to 24, session.columns to session.rows)
     }
 
     @Test

@@ -166,7 +166,7 @@ private class TerminalInputNode(
     private fun handle(event: KeyEvent): Boolean {
         @Suppress("DEPRECATION")
         if (event.action == KeyEvent.ACTION_MULTIPLE && event.characters != null) {
-            controller.sendText(event.characters)
+            controller.commitText(event.characters)
             return true
         }
         if (event.isSystem && controller.session?.isFinished == true) return false
@@ -279,12 +279,8 @@ private class TerminalInputNode(
             val content = editable ?: return
             val text = content.toString()
             content.clear()
-            when {
-                text.isEmpty() -> {}
-                // Keyboards insert clipboard clips this way; with line breaks, they must not run line by line.
-                text.length > 1 && (text.contains('\n') || text.contains('\r')) -> controller.pasteText(text)
-                else -> controller.sendText(text)
-            }
+            // Keyboards insert clipboard clips this way too.
+            controller.commitText(text)
         }
 
         // Images, GIFs and stickers from the keyboard.
