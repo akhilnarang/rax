@@ -371,6 +371,10 @@ private fun sshProblemText(r: Resources, problem: Problem.Ssh, host: Host, viaTa
             },
             name,
         )
+        SshFailure.Reason.NoSecret -> r.getString(
+            if (signIn == SshSignIn.Password) R.string.problem_ssh_no_password else R.string.problem_ssh_no_key,
+            name,
+        )
         SshFailure.Reason.Method -> r.getString(
             if (signIn == SshSignIn.Password) R.string.problem_ssh_method_password else R.string.problem_ssh_method_key,
             name,

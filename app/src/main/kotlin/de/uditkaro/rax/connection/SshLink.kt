@@ -19,7 +19,8 @@ import okhttp3.OkHttpClient
  * or when the computer stops answering, and the next stream signs in again.
  *
  * [login] reads what to sign in with when it is needed, so a changed password applies at the next
- * sign-in. A computer Rax has not seen gets its host key saved through [onHostKey].
+ * sign-in. A computer Rax has not seen gets its host key saved through [onHostKey] once Rax has signed
+ * in to it.
  *
  * With a [jump] host, Rax signs in to it first and reaches the computer through it, as `ssh -J`
  * does. The jump host then looks up the computer's name, and [viaTailnet] applies to the jump host.
@@ -33,7 +34,7 @@ class SshLink(
     private val onHostKey: (String) -> Unit,
     private val jump: Jump? = null,
 ) {
-    /** A jump host, what to sign in to it with, and where its host key goes the first time. */
+    /** A jump host, what to sign in to it with, and where its host key goes once Rax has signed in to it the first time. */
     class Jump(val target: RexEndpoint.SshTarget, val login: () -> SshLogin, val onHostKey: (String) -> Unit)
 
     private val lock = Any()
@@ -51,16 +52,22 @@ class SshLink(
         if (closed) throw IOException("closed")
         connection?.takeIf { !it.closed }?.let { return it }
         val l = login()
-        val c = if (jump == null) {
-            attempt.connect(addresses(target.host, isJump = false), target.port, viaTailnet, l, CONNECT_TIMEOUT_MS)
-        } else {
-            val jl = jump.login()
-            val via = SshJump(addresses(jump.target.host, isJump = true), jump.target.port, jl)
-            attempt.connect(target.host, target.port, viaTailnet, l, CONNECT_TIMEOUT_MS, via).also { c ->
-                if (jl.hostKey == null) c.jumpHostKey?.let(jump.onHostKey)
+        val jl = jump?.login()
+        // A new computer's key is saved as soon as Rax has signed in to it, so a later attempt
+        // checks it also when finding or starting Rex fails this time.
+        val signedIn = { isJump: Boolean, hostKey: String ->
+            if (isJump) {
+                if (jl?.hostKey == null) jump?.onHostKey(hostKey)
+            } else if (l.hostKey == null) {
+                onHostKey(hostKey)
             }
         }
-        if (l.hostKey == null) onHostKey(c.hostKey)
+        val c = if (jump == null || jl == null) {
+            attempt.connect(addresses(target.host, isJump = false), target.port, viaTailnet, l, CONNECT_TIMEOUT_MS, onSignedIn = signedIn)
+        } else {
+            val via = SshJump(addresses(jump.target.host, isJump = true), jump.target.port, jl)
+            attempt.connect(target.host, target.port, viaTailnet, l, CONNECT_TIMEOUT_MS, via, signedIn)
+        }
         if (closed) {
             c.close()
             throw IOException("closed")

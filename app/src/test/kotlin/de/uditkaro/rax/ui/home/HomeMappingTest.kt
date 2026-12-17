@@ -226,6 +226,10 @@ class HomeMappingTest {
         assertEquals(Link.Offline("#${R.string.problem_ssh_key}"), link(SshSignIn.PhoneKey, refused))
         assertEquals(Link.Offline("#${R.string.problem_ssh_key}"), link(SshSignIn.OwnKey, refused))
         assertEquals(Link.Offline("#${R.string.problem_ssh_password}"), link(SshSignIn.Password, refused))
+        val noSecret = Problem.Ssh(SshFailure.Reason.NoSecret, "no saved password that Rax can read")
+        assertEquals(Link.Offline("#${R.string.problem_ssh_no_password}"), link(SshSignIn.Password, noSecret))
+        assertEquals(Link.Offline("#${R.string.problem_ssh_no_key}"), link(SshSignIn.OwnKey, noSecret))
+        assertEquals(Link.Offline("#${R.string.problem_ssh_no_key}"), link(SshSignIn.PhoneKey, noSecret))
         assertEquals(Link.Offline("#${R.string.problem_ssh_no_rex}"), link(SshSignIn.PhoneKey, Problem.Ssh(SshFailure.Reason.NoRex, "")))
         val changed = Problem.Ssh(SshFailure.Reason.HostKeyChanged, "", hostKey = "ssh-ed25519 AAAA")
         assertEquals(Link.Blocked(Need.HostKey), link(SshSignIn.PhoneKey, changed))
@@ -246,6 +250,14 @@ class HomeMappingTest {
         val refused = Problem.Ssh(SshFailure.Reason.SignIn, "unable to authenticate", jump = true)
         assertEquals(Link.Offline("#${R.string.problem_ssh_password}"), link(SshSignIn.Password, refused))
         assertEquals(Link.Offline("#${R.string.problem_ssh_key}"), link(null, refused))
+        // A computer on a password does not pass it on, so the jump host needs a password of its own.
+        val onPassword = hostLink(
+            r,
+            Host(name = "h", address = "ssh://me@devbox", sshSignIn = SshSignIn.Password, sshJump = "j@203.0.113.5"),
+            HostState(link = RexClient.State.Down(Problem.Ssh(SshFailure.Reason.NoSecret, "", jump = true), null, attempt = 0, failingMs = 0)),
+            access,
+        )
+        assertEquals(Link.Offline("#${R.string.problem_ssh_no_password}"), onPassword)
     }
 
     @Test

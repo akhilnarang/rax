@@ -4,6 +4,7 @@ import de.uditkaro.rax.rex.SshFailure
 import de.uditkaro.rax.tailnet.libtailnet.DialHandle
 import de.uditkaro.rax.tailnet.libtailnet.Libtailnet
 import de.uditkaro.rax.tailnet.libtailnet.SSHConn
+import de.uditkaro.rax.tailnet.libtailnet.SSHHostKeys
 import de.uditkaro.rax.tailnet.libtailnet.SSHLogin
 import de.uditkaro.rax.tailnet.libtailnet.SSHSigner
 import java.io.IOException
@@ -43,12 +44,6 @@ class SshJump(val addresses: String, val port: Int, val login: SshLogin)
 
 /** A signed-in SSH connection to a computer that runs Rex. */
 class SshConnection internal constructor(internal val go: SSHConn) {
-    /** The key the server showed, in authorized_keys form. */
-    val hostKey: String get() = go.hostKey()
-
-    /** The key the jump host showed, in authorized_keys form, or null without one. */
-    val jumpHostKey: String? get() = go.jumpHostKey().ifEmpty { null }
-
     /** Whether the connection ended: the server went away, it was idle, or it was closed. */
     val closed: Boolean get() = go.closed()
 
@@ -65,14 +60,28 @@ class SshAttempt {
      * one name that the app's Tailscale node dials, and the node must be running. With [jump], Rax
      * signs in to the jump host first, [viaTailnet] applies to it, and [addresses] is the
      * computer's name, which the jump host looks up.
+     *
+     * [onSignedIn] gets the host key of each server, in authorized_keys form, as soon as Rax has
+     * signed in to it, before Rex is looked for on the computer: the jump host's with `jump` set,
+     * then the computer's. It runs on a thread of the Go library.
      */
-    fun connect(addresses: String, port: Int, viaTailnet: Boolean, login: SshLogin, timeoutMillis: Int, jump: SshJump? = null): SshConnection {
+    fun connect(
+        addresses: String,
+        port: Int,
+        viaTailnet: Boolean,
+        login: SshLogin,
+        timeoutMillis: Int,
+        jump: SshJump? = null,
+        onSignedIn: (jump: Boolean, hostKey: String) -> Unit = { _, _ -> },
+    ): SshConnection {
         val signer = login.signer() ?: jump?.login?.signer()
+        // An exception from here is passed back to Go as an error, which Go only logs.
+        val keys = SSHHostKeys { isJump, hostKey -> onSignedIn(isJump, hostKey) }
         return translate {
             val go = if (jump == null) {
-                handle.connectSSH(addresses, port, viaTailnet, timeoutMillis, login.toGo(), signer)
+                handle.connectSSH(addresses, port, viaTailnet, timeoutMillis, login.toGo(), signer, keys)
             } else {
-                handle.connectSSHJump(jump.addresses, jump.port, jump.login.toGo(), addresses, port, viaTailnet, timeoutMillis, login.toGo(), signer)
+                handle.connectSSHJump(jump.addresses, jump.port, jump.login.toGo(), addresses, port, viaTailnet, timeoutMillis, login.toGo(), signer, keys)
             }
             SshConnection(go)
         }
@@ -128,6 +137,7 @@ internal fun sshFailure(e: Exception): IOException {
         "hostkey" -> SshFailure.Reason.HostKeyChanged
         "forward" -> SshFailure.Reason.Forward
         "blocked" -> SshFailure.Reason.Blocked
+        "nosecret" -> SshFailure.Reason.NoSecret
         "norex" -> SshFailure.Reason.NoRex
         "rex" -> SshFailure.Reason.RexFailed
         "ssh" -> SshFailure.Reason.Other

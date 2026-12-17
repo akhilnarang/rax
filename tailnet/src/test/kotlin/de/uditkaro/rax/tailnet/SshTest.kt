@@ -34,6 +34,7 @@ class SshTest {
         assertEquals(SshFailure.Reason.Interactive, reason("interactive: ssh: handshake failed"))
         assertEquals("connect failed: Connection refused", failure("forward: connect failed: Connection refused").message)
         assertEquals(SshFailure.Reason.Blocked, reason("blocked: no"))
+        assertEquals(SshFailure.Reason.NoSecret, reason("nosecret: the key needs its passphrase"))
         val io = IOException("closed")
         assertSame(io, sshFailure(io))
     }
@@ -48,6 +49,9 @@ class SshTest {
         assertEquals("ssh-ed25519 AAAA", key.hostKey)
         assertTrue(key.jump)
         assertEquals(SshFailure.Reason.Refused, reason("jump: refused: connecting to 10.0.0.2:22: connection refused"))
+        val noSecret = failure("jump: nosecret: the key cannot be read")
+        assertEquals(SshFailure.Reason.NoSecret, noSecret.reason)
+        assertTrue(noSecret.jump)
     }
 
     @Test

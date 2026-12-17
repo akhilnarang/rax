@@ -261,14 +261,17 @@ dark) and fills in the bare name with Tailscale on.
 A host whose address is `ssh://user@host[:port][/socket]` reaches Rex the way `rex -S ssh://...`
 does (`docs/rex-protocol.md` 2.2): sign in, run `rex server start --json` to find the socket, then a
 forwarded channel to that socket per WebSocket, or `rex __internal dial-stdio` where forwarding is
-refused. Decisions on top:
+refused. OpenSSH refuses a forbidden forward and one to a socket that is gone while Rex restarts
+alike, so each stream tries the forward first. Decisions on top:
 
 - One SSH connection per host (`SshLink` in `:app`), shared by the control connection and every
-  pane's stream. The Go side sends a keepalive every 15 s, or every 60 s while Rax runs only in the
-  background (`SetSSHKeepalive`, which also applies to open connections). It closes the connection
-  after 3 missed keepalives and 10 s after its last stream, and the next stream signs in again. A
-  stream that does not open within 10 s ends the connection, because a connection that went away
-  without a word looks open until the keepalives notice.
+  pane's stream. The Go side sends a keepalive every 15 s, or every 120 s, `Cadence.Background`'s
+  check interval, while Rax runs only in the background (`SetSSHKeepalive`, which also applies to
+  open connections). Keepalives fall on multiples of the interval on the clock, so the connections
+  of all hosts send theirs at the same moment. It closes the connection after 3 missed keepalives
+  and 10 s after its last stream, and the next stream signs in again. A stream that does not open
+  within 10 s ends the connection, because a connection that went away without a word looks open
+  until the keepalives notice.
 - Kotlin looks up the computer's addresses, and Go dials them 250 ms apart, or the next one at once
   when one fails. The first that connects is used, and the others are cancelled or closed. When all
   fail, the error says refused if any address refused, and otherwise it is the last address's error.
@@ -277,21 +280,35 @@ refused. Decisions on top:
   `retryOnConnectionFailure(false)`, so a refused sign-in is not tried again at once.
 - Every SSH failure is a `Problem.Ssh` (`SshFailure` thrown by the socket) with a reason, and
   `jump` set when the jump host failed, so Home names the computer that failed and why: no such
-  name, refused on the port, no answer, the key or password not accepted, a method the server does
-  not allow (it lists what it allows), a second step such as a one-time code, a jump host that
-  cannot reach the computer or forbids forwarding, and Rex's own message when it did not start.
+  name, refused on the port, no answer, the key or password not accepted, no key or password that
+  Rax can use (`NoSecret`: none saved, one that cannot be decrypted, as after a backup was restored
+  on another phone, or a private key Rax cannot open), a method the server does not allow (it lists
+  what it allows), a second step such as a one-time code, a jump host that cannot reach the
+  computer or forbids forwarding, and Rex's own message when it did not start.
   Network reasons (`SshFailure.Reason.network`) are retried with backoff and wait 3 s before they
   show, like `Unreachable`. A Rex that did not start and an unknown SSH error are retried with
   backoff too. The others wait for the user: Retry, Sign in, saving the host, or pull to refresh.
   The handshake timeout is 30 s, since signing in and starting Rex come first.
-- The host key is accepted the first time and saved in `SshStore`. A different key blocks the host
-  until the user trusts it in the host editor, which shows its SHA-256 fingerprint. Changing the
-  computer or port in the editor forgets the saved key.
+- The host key is accepted the first time and saved in `SshStore` as soon as Rax has signed in,
+  also when finding or starting Rex fails afterwards, and the jump host's likewise. A different key
+  blocks the host until the user trusts it in the host editor, which shows its SHA-256 fingerprint.
+  The handshake asks for a key of the saved type first, so a server with several keys shows the
+  same one, and a server that no longer has that type shows another key, which blocks the same
+  way. Changing the computer or port in the editor forgets the saved key.
+- `SshStore` keeps the secrets in `noBackupFilesDir`, encrypted with a keystore key that cannot
+  leave the phone, and the host keys, which are public, in `files/datastore/ssh_host_keys`, which
+  backups and device transfer carry with the hosts. A restored host therefore still refuses a
+  computer that shows another key, and says that Rax has no password or key for it until the user
+  enters one. Host keys saved with the secrets by earlier versions move to the new file once
+  (`MoveHostKeys`).
 - A jump host (`Host.sshJump`, `user@host[:port]`) is signed in to first, and the computer is
   reached through a `direct-tcpip` channel, so the jump host looks up the computer's name.
-  `Host.sshJumpSignIn` null signs in to it the same way as to the computer, with the computer's
-  secrets. Its own secrets and host key are in `SshStore` under `Host.jumpId`. Through Tailscale
-  and the local network permission apply to the jump host, the first computer Rax dials.
+  `Host.sshJumpSignIn` null signs in to it the same way as to the computer when that is a key,
+  with the computer's key. A password goes only to the computer it was saved for, so with the
+  computer on a password the jump host signs in with the password saved under `Host.jumpId`, and
+  without one it fails with `NoSecret`. Its own secrets and host key are in `SshStore` under
+  `Host.jumpId`. Through Tailscale and the local network permission apply to the jump host, the
+  first computer Rax dials.
 - What to sign in with is read at each sign-in, so a new password applies at the next one without
   rebuilding the host.
 - `SshSignIn.PhoneKey` signs in with the phone's key: the keystore key Rax made (`PhoneKey`), or

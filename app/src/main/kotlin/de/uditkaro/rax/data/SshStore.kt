@@ -5,11 +5,13 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
+import androidx.datastore.core.DataMigration
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStoreFile
 import java.io.File
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -21,14 +23,25 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 /**
- * What Rax keeps for SSH hosts: the pasted private key, its passphrase or the password of each
- * host, and the private key the user imported for every host, encrypted with a key in Android's
- * keystore, and the host key each computer showed the first time. The file is in the directory
- * that backups leave out, because the keystore key cannot leave this phone.
+ * What Rax keeps for SSH hosts.
+ *
+ * The secrets, which are the pasted private key, its passphrase or the password of each host, and the
+ * private key the user imported for every host, are encrypted with a key in Android's keystore. Their
+ * file is in the directory that backups leave out, because the keystore key cannot leave this phone.
+ *
+ * The host key each computer showed the first time is public. Its file goes into backups and
+ * transfers to a new phone with the hosts, so a restored host still refuses a computer that shows
+ * another key.
  */
 class SshStore(context: Context) {
     private val data: DataStore<Preferences> = PreferenceDataStoreFactory.create(
         produceFile = { File(context.applicationContext.noBackupFilesDir, "ssh.preferences_pb") },
+    )
+
+    /** The host keys, each under the ID of its host or jump host. */
+    private val hostKeyData: DataStore<Preferences> = PreferenceDataStoreFactory.create(
+        migrations = listOf(MoveHostKeys(data)),
+        produceFile = { context.applicationContext.preferencesDataStoreFile("ssh_host_keys") },
     )
 
     /** What is saved to sign in to one host. A value that could not be decrypted is null. */
@@ -52,13 +65,11 @@ class SshStore(context: Context) {
     }
 
     /** The host key that [hostId] showed the first time, in authorized_keys form. */
-    suspend fun hostKey(hostId: String): String? = data.data.first()[key(HOST_KEY, hostId)]
+    suspend fun hostKey(hostId: String): String? = hostKeyData.data.first()[hostKeyOf(hostId)]
 
     /** Every saved host key in authorized_keys form, by the ID it is kept under: a host's, or its jump host's. */
-    val hostKeys: Flow<Map<String, String>> = data.data.map { p ->
-        p.asMap().entries
-            .filter { (k, v) -> k.name.startsWith(HOST_KEY) && v is String }
-            .associate { (k, v) -> k.name.removePrefix(HOST_KEY) to v as String }
+    val hostKeys: Flow<Map<String, String>> = hostKeyData.data.map { p ->
+        p.asMap().entries.filter { (_, v) -> v is String }.associate { (k, v) -> k.name to v as String }
     }
 
     /**
@@ -101,21 +112,28 @@ class SshStore(context: Context) {
         SECRETS.forEach { p.remove(key(it, hostId)) }
     }
 
-    suspend fun forgetHostKey(hostId: String) = data.edit { p -> p.remove(key(HOST_KEY, hostId)) }
-
-    suspend fun saveHostKey(hostId: String, hostKey: String) = data.edit { p -> p[key(HOST_KEY, hostId)] = hostKey }
-
-    /** Forgets everything about [hostId] and its jump host, for a host that was deleted. */
-    suspend fun forget(hostId: String) = data.edit { p ->
-        for (id in listOf(hostId, jumpId(hostId))) (SECRETS + HOST_KEY).forEach { p.remove(key(it, id)) }
+    suspend fun forgetHostKey(hostId: String) {
+        hostKeyData.edit { p -> p.remove(hostKeyOf(hostId)) }
     }
 
+    suspend fun saveHostKey(hostId: String, hostKey: String) {
+        hostKeyData.edit { p -> p[hostKeyOf(hostId)] = hostKey }
+    }
+
+    /** Forgets everything about [hostId] and its jump host, for a host that was deleted. */
+    suspend fun forget(hostId: String) = forgetAll(listOf(hostId, jumpId(hostId)))
+
     /** Forgets everything about the jump host of [hostId], for a host that no longer uses one. */
-    suspend fun forgetJump(hostId: String) = data.edit { p ->
-        (SECRETS + HOST_KEY).forEach { p.remove(key(it, jumpId(hostId))) }
+    suspend fun forgetJump(hostId: String) = forgetAll(listOf(jumpId(hostId)))
+
+    private suspend fun forgetAll(ids: List<String>) {
+        data.edit { p -> for (id in ids) SECRETS.forEach { p.remove(key(it, id)) } }
+        hostKeyData.edit { p -> ids.forEach { p.remove(hostKeyOf(it)) } }
     }
 
     private fun key(kind: String, hostId: String) = stringPreferencesKey(kind + hostId)
+
+    private fun hostKeyOf(hostId: String) = stringPreferencesKey(hostId)
 
     private fun encrypt(text: String): String {
         val cipher = Cipher.getInstance(TRANSFORMATION).apply { init(Cipher.ENCRYPT_MODE, secretKey) }
@@ -157,12 +175,39 @@ class SshStore(context: Context) {
         private const val PRIVATE_KEY = "key/"
         private const val PASSPHRASE = "passphrase/"
         private const val PASSWORD = "password/"
-        private const val HOST_KEY = "hostkey/"
 
         /** The ID the imported key's secrets are kept under. A host's ID is a UUID. */
         private const val IMPORTED = "imported"
         private val IMPORTED_LINE = stringPreferencesKey("imported_key")
         private val SECRETS = listOf(PRIVATE_KEY, PASSPHRASE, PASSWORD)
         private const val TAG = "RaxSsh"
+    }
+}
+
+/**
+ * Moves the host keys out of the secrets' file [from], where earlier versions kept them, into the
+ * host keys' own file. A key that is in the new file already stays.
+ */
+private class MoveHostKeys(private val from: DataStore<Preferences>) : DataMigration<Preferences> {
+    override suspend fun shouldMigrate(currentData: Preferences): Boolean = from.data.first().asMap().keys.any(::isHostKey)
+
+    override suspend fun migrate(currentData: Preferences): Preferences {
+        val moved = currentData.toMutablePreferences()
+        for ((k, v) in from.data.first().asMap()) {
+            if (!isHostKey(k) || v !is String) continue
+            val key = stringPreferencesKey(k.name.removePrefix(PREFIX))
+            if (key !in moved) moved[key] = v
+        }
+        return moved.toPreferences()
+    }
+
+    override suspend fun cleanUp() {
+        from.edit { p -> p.asMap().keys.filter(::isHostKey).forEach { p -= it } }
+    }
+
+    private fun isHostKey(key: Preferences.Key<*>) = key.name.startsWith(PREFIX)
+
+    private companion object {
+        const val PREFIX = "hostkey/"
     }
 }

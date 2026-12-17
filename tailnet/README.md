@@ -23,7 +23,10 @@ library of the app, because an app can load only one gomobile library.
   - `dns`, `socketFactory`, and `clientBuilder(base)`, which returns
     `base.newBuilder()` with both set and with no proxy.
   - SSH (`Ssh.kt`): `SshAttempt.connect` signs in and finds Rex on the computer,
-    and `SshAttempt.open` opens a stream to Rex on an `SshConnection`.
+    and `SshAttempt.open` opens a stream to Rex on an `SshConnection`. Its
+    `onSignedIn` gets the host key of each server as soon as Rax has signed in
+    to it, before Rex is looked for, so a new server's key can be saved also
+    when finding Rex fails.
     `sshClientBuilder(base, open)` returns `base.newBuilder()` with each connection
     made as such a stream. A failure that SSH explains is an `SshFailure` from
     `:rex`, with a reason. `SshKeys` makes the authorized_keys line
@@ -44,22 +47,36 @@ library of the app, because an app can load only one gomobile library.
 - SSH (`go/ssh.go`, with `golang.org/x/crypto/ssh`) works the way `rex -S ssh://...`
   does (`docs/rex-protocol.md` 2.2): it runs `rex server start --json` on the
   computer to find Rex's socket, then forwards that socket per stream, or runs
-  `rex __internal dial-stdio` per stream where the server refuses to forward.
+  `rex __internal dial-stdio` for a stream whose forward the server refuses.
+  OpenSSH refuses a forbidden forward and one to a socket that is gone for a
+  moment alike, so each stream tries the forward first.
   Each stream reaches Kotlin as an `FdSocket`, like a tailnet connection. The TCP
   connection goes through the node for a host on the tailnet, and otherwise to
   the addresses that Kotlin looked up, dialed 250 ms apart, with the first that
   connects used. The phone's key stays in Android's keystore, so Go asks Kotlin
-  to sign (`SSHSigner`). A connection sends a keepalive every 15 s, or at the
-  interval set with `SetSSHKeepalive`, ends after 3 go unanswered, and closes
-  10 s after its last stream.
+  to sign (`SSHSigner`). Go tells Kotlin each server's host key once it has
+  signed in there (`SSHHostKeys`). A connection sends a keepalive every 15 s, or
+  at the interval set with `SetSSHKeepalive`, ends after 3 go unanswered, and
+  closes 10 s after its last stream. Keepalives fall on multiples of the
+  interval on the clock, so all connections send theirs at the same moment.
+  With a saved host key, the handshake asks for a key of that type first and
+  for the other types after it, so a server that no longer has that type shows
+  another key and the user can trust it.
+  A password goes to the first keyboard-interactive round that asks something.
+  A later round that asks the same again counts as a refused password, and one
+  that asks something else, such as a one-time code, counts as a second step.
   `ConnectSSHJump` signs in to a jump host first and reaches the computer
   through a `direct-tcpip` channel, as `ssh -J` does, so the jump host looks up
   the computer's name. Errors start with a word that says why (`timeout`,
-  `refused`, `auth`, `method`, `interactive`, `hostkey`, `forward`, `blocked`,
-  `norex`, `rex`, `ssh`), after `jump: ` when the jump host failed, and
-  `sshFailure` in `Ssh.kt` turns them into an `SshFailure`.
+  `refused`, `auth`, `nosecret`, `method`, `interactive`, `hostkey`, `forward`,
+  `blocked`, `norex`, `rex`, `ssh`), after `jump: ` when the jump host failed,
+  and `sshFailure` in `Ssh.kt` turns them into an `SshFailure`. `nosecret` is a
+  private key Rax cannot open, such as one without its passphrase.
 - Login: the node requests a login URL by itself when it needs one (first start,
   after `logout()`, or after key expiry). `status` shows the URL as `NeedsLogin`.
+  When the request fails, `status` is an `Error`, which `retry()` clears by
+  starting the node again. A `logout()` whose keys are deleted succeeds also
+  when the login URL after it cannot be requested.
   Keys are in `noBackupFilesDir/tailnet`, so the user logs in once and a backup
   restored on another phone does not copy this device's identity.
 
@@ -74,9 +91,6 @@ library of the app, because an app can load only one gomobile library.
   resolver, so `/etc/resolv.conf` is not needed.
 - TLS roots: Go reads `/system/etc/security/cacerts`. On Android 14 and later the
   current roots are in `/apex/com.android.conscrypt/cacerts`, so Go uses that
-  When the request fails, `status` is an `Error`, which `retry()` clears by
-  starting the node again. A `logout()` whose keys are deleted succeeds also
-  when the login URL after it cannot be requested.
   directory when it exists (`SSL_CERT_DIR`). Tailscale also has built-in Let's
   Encrypt roots for its own servers.
 - Apps have no `HOME` and no writable temp directory, and Tailscale code that

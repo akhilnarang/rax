@@ -51,6 +51,26 @@ type SSHSigner interface {
 	Sign(data []byte) ([]byte, error)
 }
 
+// SSHHostKeys is told the host key of each server as soon as Rax has signed
+// in to it, before Rex is looked for on the computer, so that the key of a
+// new server can be saved also when finding or starting Rex fails.
+type SSHHostKeys interface {
+	// SignedIn gets the key the server showed, in authorized_keys form. jump
+	// is set for the jump host.
+	SignedIn(jump bool, hostKey string) error
+}
+
+// tellHostKey gives keys, which can be nil, the host key of a server Rax has
+// signed in to.
+func tellHostKey(keys SSHHostKeys, jump bool, hostKey string) {
+	if keys == nil {
+		return
+	}
+	if err := keys.SignedIn(jump, hostKey); err != nil {
+		logWarnf("passing on the host key: %v", err)
+	}
+}
+
 // Error messages start with one of these, errTimeout or errUnreachable, so
 // Kotlin can tell the user why. An error about the jump host starts with
 // sshErrJump before that word.
@@ -73,7 +93,10 @@ const (
 	sshErrForward = "forward: "
 	// sshErrBlocked: the jump host does not allow connections through it.
 	sshErrBlocked = "blocked: "
-	sshErrJump    = "jump: "
+	// sshErrNoSecret: what Rax was given to sign in with cannot be used, such
+	// as a private key without its passphrase. The server was not asked.
+	sshErrNoSecret = "nosecret: "
+	sshErrJump     = "jump: "
 )
 
 const (
@@ -147,17 +170,13 @@ type SSHConn struct {
 	hostKey string
 	socket  string
 	// jump is the connection to the jump host that client goes through, or nil.
-	jump        *ssh.Client
-	jumpHostKey string
+	jump *ssh.Client
 
 	mu sync.Mutex
 	// streams counts open streams to Rex. With none, idle closes the
 	// connection after sshIdleClose.
 	streams int
 	idle    *time.Timer
-	// stdio is set once the server refused to forward Rex's socket, so each
-	// stream runs rex __internal dial-stdio instead.
-	stdio bool
 
 	closed    chan struct{}
 	closeOnce sync.Once
@@ -166,8 +185,9 @@ type SSHConn struct {
 // ConnectSSH connects to port on addrs and signs in. addrs is a name when
 // viaTailnet is set, which dials through the node, and otherwise addresses
 // separated by spaces, dialed as dialFirst does. Unless login.Socket is set,
-// it then asks Rex on the server where its socket is.
-func (h *DialHandle) ConnectSSH(addrs string, port int32, viaTailnet bool, timeoutMillis int32, login *SSHLogin, signer SSHSigner) (*SSHConn, error) {
+// it then asks Rex on the server where its socket is. keys, if not nil, gets
+// the server's host key once Rax has signed in.
+func (h *DialHandle) ConnectSSH(addrs string, port int32, viaTailnet bool, timeoutMillis int32, login *SSHLogin, signer SSHSigner, keys SSHHostKeys) (*SSHConn, error) {
 	ctx, cancel := h.withTimeout(timeoutMillis)
 	defer cancel()
 	raw, err := sshDial(ctx, addrs, port, viaTailnet)
@@ -178,14 +198,16 @@ func (h *DialHandle) ConnectSSH(addrs string, port int32, viaTailnet bool, timeo
 	if err != nil {
 		return nil, err
 	}
+	tellHostKey(keys, false, c.hostKey)
 	return c.start(ctx, login)
 }
 
 // ConnectSSHJump signs in to the jump host on jumpPort of jumpAddrs, which
 // are given as for ConnectSSH, and through it to host on port, as ssh -J
 // does. The jump host looks host up, so it can be a name only the jump host
-// knows. signer signs for both logins that use the phone's key.
-func (h *DialHandle) ConnectSSHJump(jumpAddrs string, jumpPort int32, jump *SSHLogin, host string, port int32, viaTailnet bool, timeoutMillis int32, login *SSHLogin, signer SSHSigner) (*SSHConn, error) {
+// knows. signer signs for both logins that use the phone's key. keys, if not
+// nil, gets the host key of each of them once Rax has signed in to it.
+func (h *DialHandle) ConnectSSHJump(jumpAddrs string, jumpPort int32, jump *SSHLogin, host string, port int32, viaTailnet bool, timeoutMillis int32, login *SSHLogin, signer SSHSigner, keys SSHHostKeys) (*SSHConn, error) {
 	ctx, cancel := h.withTimeout(timeoutMillis)
 	defer cancel()
 	raw, err := sshDial(ctx, jumpAddrs, jumpPort, viaTailnet)
@@ -196,6 +218,7 @@ func (h *DialHandle) ConnectSSHJump(jumpAddrs string, jumpPort int32, jump *SSHL
 	if err != nil {
 		return nil, jumpError(err)
 	}
+	tellHostKey(keys, true, j.hostKey)
 	conn, err := j.client.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(int(port))))
 	if err != nil {
 		j.client.Close()
@@ -212,8 +235,8 @@ func (h *DialHandle) ConnectSSHJump(jumpAddrs string, jumpPort int32, jump *SSHL
 		j.client.Close()
 		return nil, err
 	}
+	tellHostKey(keys, false, c.hostKey)
 	c.jump = j.client
-	c.jumpHostKey = j.hostKey
 	c, err = c.start(ctx, login)
 	stopJump()
 	return c, err
@@ -272,36 +295,59 @@ func forwardError(ctx context.Context, err error) error {
 func sshAuth(login *SSHLogin, signer SSHSigner) ([]ssh.AuthMethod, error) {
 	switch {
 	case login.Password != "":
-		pw := login.Password
 		// Many servers, macOS among them, ask for the password through
 		// keyboard-interactive instead of the password method.
 		return []ssh.AuthMethod{
-			ssh.Password(pw),
-			ssh.KeyboardInteractive(func(_, _ string, questions []string, echos []bool) ([]string, error) {
-				return passwordAnswers(pw, questions, echos)
-			}),
+			ssh.Password(login.Password),
+			ssh.KeyboardInteractive(passwordChallenge(login.Password)),
 		}, nil
 	case login.PrivateKey != "":
 		s, err := parsePrivateKey(login.PrivateKey, login.Passphrase)
 		if err != nil {
-			return nil, errors.New(sshErrAuth + err.Error())
+			return nil, errors.New(sshErrNoSecret + err.Error())
 		}
 		return []ssh.AuthMethod{ssh.PublicKeys(s)}, nil
 	case len(login.PhoneKey) > 0:
 		if signer == nil {
-			return nil, errors.New(sshErrAuth + "no signer for the phone's key")
+			return nil, errors.New(sshErrNoSecret + "no signer for the phone's key")
 		}
 		pub, err := phonePublicKey(login.PhoneKey)
 		if err != nil {
-			return nil, errors.New(sshErrAuth + err.Error())
+			return nil, errors.New(sshErrNoSecret + err.Error())
 		}
 		return []ssh.AuthMethod{ssh.PublicKeys(&phoneSigner{pub: pub, sign: signer})}, nil
 	}
-	return nil, errors.New(sshErrAuth + "no way to sign in")
+	return nil, errors.New(sshErrNoSecret + "no way to sign in")
 }
 
-// errAsksMore is a keyboard-interactive question that is not the password.
-var errAsksMore = errors.New("the server asks for more than the password")
+var (
+	// errAsksMore is a keyboard-interactive question that is not the password.
+	errAsksMore = errors.New("the server asks for more than the password")
+	// errAsksAgain is a keyboard-interactive round that asks for the password
+	// again, after it was not accepted.
+	errAsksAgain = errors.New("the server asks for the password again")
+)
+
+// passwordChallenge answers the keyboard-interactive rounds of one sign-in
+// with a password. Only the first round that asks something gets the
+// password, as passwordAnswers gives it. A later round that asks the same
+// questions again did not accept it, and one that asks other questions, such
+// as for a one-time code, asks for more than the password.
+func passwordChallenge(password string) ssh.KeyboardInteractiveChallenge {
+	var asked []string
+	return func(_, _ string, questions []string, echos []bool) ([]string, error) {
+		switch {
+		case len(questions) == 0:
+			return nil, nil
+		case asked == nil:
+			asked = questions
+			return passwordAnswers(password, questions, echos)
+		case slices.Equal(questions, asked):
+			return nil, errAsksAgain
+		}
+		return nil, fmt.Errorf("%w: %q", errAsksMore, questions[0])
+	}
+}
 
 // passwordAnswers answers a keyboard-interactive round that asks only for
 // hidden input, such as "Password:", with the password. An empty round, which
@@ -555,8 +601,6 @@ func sshHandshake(ctx context.Context, raw net.Conn, login *SSHLogin, auth []ssh
 		},
 	}
 	if known != nil {
-		// Ask for a key of the type Rax saved, so a server with several host
-		// keys shows the same one each time.
 		config.HostKeyAlgorithms = hostKeyAlgorithms(known.Type())
 	}
 
@@ -578,6 +622,8 @@ func sshHandshake(ctx context.Context, raw net.Conn, login *SSHLogin, auth []ssh
 			return nil, errors.New(sshErrHostKey + seen)
 		case errors.Is(err, errAsksMore) || partial:
 			return nil, errors.New(sshErrInteractive + err.Error())
+		case errors.Is(err, errAsksAgain):
+			return nil, errors.New(sshErrAuth + err.Error())
 		case strings.Contains(err.Error(), "unable to authenticate"):
 			if len(allowed) > 0 && !slices.ContainsFunc(authMethods(login), func(m string) bool { return slices.Contains(allowed, m) }) {
 				return nil, errors.New(sshErrMethod + strings.Join(allowed, ","))
@@ -600,12 +646,23 @@ func authorizedKey(key ssh.PublicKey) string {
 	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
 }
 
-// hostKeyAlgorithms lists the signature algorithms of a host key type.
+// hostKeyAlgorithms lists the signature algorithms of the host key type
+// keyType, which Rax saved for a server, and then the other algorithms Rax
+// supports. A server with several host keys then shows the key Rax saved
+// each time, and a server that no longer has a key of that type shows
+// another one, which counts as changed, so the user can trust it.
 func hostKeyAlgorithms(keyType string) []string {
-	if keyType == ssh.KeyAlgoRSA {
-		return []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA}
+	var first []string
+	switch keyType {
+	case ssh.KeyAlgoRSA:
+		first = []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA}
+	case ssh.CertAlgoRSAv01:
+		first = []string{ssh.CertAlgoRSASHA512v01, ssh.CertAlgoRSASHA256v01, ssh.CertAlgoRSAv01}
+	default:
+		first = []string{keyType}
 	}
-	return []string{keyType}
+	rest := slices.DeleteFunc(ssh.SupportedAlgorithms().HostKeys, func(a string) bool { return slices.Contains(first, a) })
+	return append(first, rest...)
 }
 
 // findSocket runs Rex on the server, which starts it if needed, and returns
@@ -662,26 +719,20 @@ func (c *SSHConn) open(ctx context.Context) (net.Conn, error) {
 		conn net.Conn
 		err  error
 	}
-	c.mu.Lock()
-	stdio := c.stdio
-	c.mu.Unlock()
 	got := make(chan result, 1)
 	go func() {
-		if !stdio {
-			conn, err := c.client.Dial("unix", c.socket)
-			var refused *ssh.OpenChannelError
-			if !errors.As(err, &refused) {
-				got <- result{conn, lostOr(err)}
-				return
-			}
-			// OpenSSH refuses a forward that its settings forbid the same way as
-			// one to a socket that is gone. rex -S ssh://... then runs
-			// rex __internal dial-stdio on the server for each connection.
-			c.mu.Lock()
-			c.stdio = true
-			c.mu.Unlock()
+		conn, err := c.client.Dial("unix", c.socket)
+		var refused *ssh.OpenChannelError
+		if errors.As(err, &refused) {
+			// rex -S ssh://... runs rex __internal dial-stdio on the server
+			// where the forward is refused. OpenSSH refuses a forward that its
+			// settings forbid the same way as one to a socket that is gone for
+			// a moment, as while Rex restarts, so each stream tries the forward
+			// first.
+			conn, err = c.dialStdio()
+		} else {
+			err = lostOr(err)
 		}
-		conn, err := c.dialStdio()
 		got <- result{conn, err}
 	}()
 	select {
@@ -784,7 +835,7 @@ func (c *SSHConn) keepalive() {
 	missed := 0
 	for {
 		every, changed := keepaliveInterval()
-		t := time.NewTimer(every)
+		t := time.NewTimer(untilTick(time.Now(), every))
 		select {
 		case <-c.closed:
 			t.Stop()
@@ -815,12 +866,13 @@ func (c *SSHConn) keepalive() {
 	}
 }
 
-// HostKey returns the key the server showed, in authorized_keys form.
-func (c *SSHConn) HostKey() string { return c.hostKey }
-
-// JumpHostKey returns the key the jump host showed, in authorized_keys form,
-// or "" without a jump host.
-func (c *SSHConn) JumpHostKey() string { return c.jumpHostKey }
+// untilTick returns how long it is from now to the next multiple of every on
+// the clock. Connections that wait for it with the same interval send their
+// keepalives at the same moment, so the phone's radio wakes once for all of
+// them.
+func untilTick(now time.Time, every time.Duration) time.Duration {
+	return now.Truncate(every).Add(every).Sub(now)
+}
 
 // Closed reports whether the connection ended. A closed connection opens no
 // more streams.

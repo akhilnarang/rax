@@ -93,6 +93,8 @@
     <string name="problem_ssh_unreachable">Can’t reach %1$s</string>
     <string name="problem_ssh_key">%1$s didn’t accept the SSH key</string>
     <string name="problem_ssh_password">%1$s didn’t accept the password</string>
+    <string name="problem_ssh_no_key">Rax has no SSH key for %1$s</string>
+    <string name="problem_ssh_no_password">Rax has no password for %1$s</string>
     <string name="problem_ssh_method_password">%1$s doesn’t allow signing in with a password</string>
     <string name="problem_ssh_method_key">%1$s doesn’t allow signing in with a key</string>
     <string name="problem_ssh_interactive">%1$s asks for more than a password or key at sign-in, such as a code, and Rax can’t answer that</string>

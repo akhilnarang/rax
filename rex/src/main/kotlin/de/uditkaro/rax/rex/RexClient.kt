@@ -104,6 +104,9 @@ class SshFailure(val reason: Reason, message: String, val hostKey: String? = nul
         /** The computer did not accept the key or the password. */
         SignIn,
 
+        /** Rax has no key or password for the computer that it can use: none is saved, or it cannot be read. */
+        NoSecret,
+
         /** The computer does not allow the way Rax signs in, such as a password where it takes only keys. */
         Method,
 

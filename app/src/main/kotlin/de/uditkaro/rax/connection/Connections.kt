@@ -216,7 +216,8 @@ class Connections(
     private fun applyCadence() {
         val c = cadence
         _live.value.values.forEach { it.rex.client.cadence = c }
-        SshKeepalive.setInterval(if (inForeground.value) SSH_KEEPALIVE_MS else SSH_KEEPALIVE_BACKGROUND_MS)
+        // In the background, an SSH keepalive wakes the radio no more often than the check of a host without SSH.
+        SshKeepalive.setInterval(if (inForeground.value) SSH_KEEPALIVE_MS else c.checkMs.toInt())
     }
 
     private fun sync(hosts: List<Host>, viaApp: Boolean) {
@@ -278,13 +279,7 @@ class Connections(
             jump = jumpTarget?.let { j ->
                 SshLink.Jump(
                     target = j,
-                    login = {
-                        runBlocking {
-                            // Signing in the same way as to the computer uses the computer's secrets.
-                            val auth = host.sshJumpSignIn?.let { sshAuth(it, host.jumpId, jump = true) } ?: sshAuth(host.sshSignIn, host.id, jump = true)
-                            SshLogin(j.user, auth, sshStore.hostKey(host.jumpId), null)
-                        }
-                    },
+                    login = { runBlocking { SshLogin(j.user, jumpAuth(host), sshStore.hostKey(host.jumpId), null) } },
                     onHostKey = { key -> scope.launch { if (stillAt(host) { it.sshJump }) sshStore.saveHostKey(host.jumpId, key) } },
                 )
             },
@@ -298,21 +293,35 @@ class Connections(
     private suspend fun stillAt(host: Host, address: (Host) -> String?) =
         hostStore.hosts.first().any { it.id == host.id && address(it) == address(host) }
 
-    /** How to sign in with [signIn], with the secrets kept under [id]. */
-    private suspend fun sshAuth(signIn: SshSignIn, id: String, jump: Boolean): SshAuth = when (signIn) {
-        SshSignIn.PhoneKey -> when (val imported = sshStore.importedSecrets()) {
-            null -> SshAuth.PhoneKey(phoneKey.publicKey(), phoneKey::sign)
-            else -> SshAuth.PrivateKey(
-                imported.privateKey ?: throw SshFailure(SshFailure.Reason.SignIn, "no saved key", jump = jump),
-                imported.passphrase.orEmpty(),
-            )
+    /**
+     * How to sign in to the jump host of [host]. Without a way of its own it signs in the same way as
+     * the computer when that is a key. A password goes only to the computer it was saved for, so
+     * with the computer on a password, the jump host signs in with the password saved for it.
+     */
+    private suspend fun jumpAuth(host: Host): SshAuth {
+        val own = host.sshJumpSignIn
+        return when {
+            own != null -> sshAuth(own, host.jumpId, jump = true)
+            host.sshSignIn == SshSignIn.Password -> sshAuth(SshSignIn.Password, host.jumpId, jump = true)
+            else -> sshAuth(host.sshSignIn, host.id, jump = true)
         }
-        SshSignIn.OwnKey -> sshStore.secrets(id).let { s ->
-            SshAuth.PrivateKey(s.privateKey ?: throw SshFailure(SshFailure.Reason.SignIn, "no saved key", jump = jump), s.passphrase.orEmpty())
+    }
+
+    /**
+     * How to sign in with [signIn], with the secrets kept under [id]. A secret that is not saved, or
+     * that cannot be decrypted, as after a backup was restored on another phone, fails before the
+     * computer is dialed.
+     */
+    private suspend fun sshAuth(signIn: SshSignIn, id: String, jump: Boolean): SshAuth {
+        fun missing(what: String): Nothing = throw SshFailure(SshFailure.Reason.NoSecret, "no $what that Rax can read", jump = jump)
+        return when (signIn) {
+            SshSignIn.PhoneKey -> when (val imported = sshStore.importedSecrets()) {
+                null -> SshAuth.PhoneKey(phoneKey.publicKey(), phoneKey::sign)
+                else -> SshAuth.PrivateKey(imported.privateKey ?: missing("imported key"), imported.passphrase.orEmpty())
+            }
+            SshSignIn.OwnKey -> sshStore.secrets(id).let { s -> SshAuth.PrivateKey(s.privateKey ?: missing("saved key"), s.passphrase.orEmpty()) }
+            SshSignIn.Password -> SshAuth.Password(sshStore.secrets(id).password ?: missing("saved password"))
         }
-        SshSignIn.Password -> SshAuth.Password(
-            sshStore.secrets(id).password ?: throw SshFailure(SshFailure.Reason.SignIn, "no saved password", jump = jump),
-        )
     }
 
     private companion object {
@@ -321,7 +330,6 @@ class Connections(
 
         /** Like `rex -S ssh://...`, which runs ssh with ServerAliveInterval=15. */
         const val SSH_KEEPALIVE_MS = 15_000
-        const val SSH_KEEPALIVE_BACKGROUND_MS = 60_000
         const val TAG = "RaxConnections"
     }
 }
