@@ -65,6 +65,12 @@ data class HostState(
     val clientId: String? get() = welcome?.clientId
     fun session(id: String) = sessions.firstOrNull { it.info.id == id }
 
+    /** Whether this Rex sends files to a client ([download]). */
+    val canDownload: Boolean get() = (welcome?.apiRevision ?: 0) >= RexClient.DOWNLOAD_REVISION
+
+    /** Whether this Rex connects onward for a client ([HostProxy]). */
+    val canTunnel: Boolean get() = (welcome?.apiRevision ?: 0) >= RexClient.TUNNEL_REVISION
+
     /** Whether Rex takes calls that name the session now. */
     fun canCall(sessionId: String): Boolean =
         ready && link is RexClient.State.Connected && session(sessionId)?.attach == Attach.Done

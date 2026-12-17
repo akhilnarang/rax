@@ -33,6 +33,11 @@ Rax maps that to `Problem.Incompatible`, stops retrying until something changes,
 user which side to update. When the welcome reports a server revision above Rax's, the host page
 says Rex is newer. Before raising Rax's revision, read the schema diff (see "When Rex updates").
 
+Rax speaks revision 14 and accepts a server down to 11. A method from a newer revision than the
+connection's fails with `revision_too_low`, so a feature that needs one checks the welcome first:
+`HostState.canDownload` (13) and `HostState.canTunnel` (14). The interface leaves out what the
+connected Rex cannot do.
+
 ## RexHost is a single-writer store
 
 - Every change to `HostState` goes through one inbox coroutine, in the order the server sent it.
@@ -196,6 +201,40 @@ the paths. Any other close code means nothing was typed and nothing stays on the
 a stream before Rex ends it stops the batch, which is how cancelling works. OkHttp keeps unsent
 messages in memory and closes the socket past 16 MiB, so the sender waits while more than 1 MiB is
 queued. Details are in `docs/rex-protocol.md` 5.10, and `LiveServerTest` covers a batch.
+
+## Receiving files
+
+`RexHost.listDir` and `RexHost.download` (`Download.kt`) read the computer's directories and one
+file through a pane: the terminal block's `list_dir`, then `download_begin` and a
+`rex.data.bytes.v1` stream that Rex ends with an empty message and close code 1000. Any other end
+means a part of the file is missing. Send absolute paths, built from a listing's `path` with
+`remoteChild`: Rex cannot always tell a pane's working directory, and then refuses a relative path.
+`ByteStream` is the stream's code, shared with uploads and tunnels. Its reader thread waits while
+32 messages are unread, so a slow reader slows the socket down. Details are in
+`docs/rex-protocol.md` 5.11.
+
+## Tunnels and the proxy
+
+`HostProxy` is an HTTP proxy on the phone's loopback address whose connections leave from the
+computer, for the browser behind "Open on host network". Details of the blocks are in
+`docs/rex-protocol.md` 5.12. Decisions on top:
+
+- A dial tunnel connects to one fixed host and port, so the proxy makes one tunnel per target a
+  request names, in the session the link came from, and one stream per connection. It closes idle
+  tunnels past 48, and all of them when the browser closes.
+- Every app on the phone reaches a loopback port, so each request must carry the proxy's random
+  password. A SOCKS proxy has no password a WebView can send, which is why it is an HTTP proxy.
+  The 407's realm is random too, so the browser gives the password to the proxy only.
+- `CONNECT` carries https and WebSockets as plain bytes. A plain http request is rewritten to the
+  form a server takes, without the proxy's headers. The proxy carries one request per connection:
+  it asks the server to close, and it rewrites the answer's head to `Connection: close`. A browser
+  reuses an open proxy connection for the next request to any site, and that request would reach
+  the first site with the proxy's password in it.
+- Rex answers WELCOME before it connects, so a target that refuses shows only as a stream that
+  closes with 1001. The proxy then closes the browser's connection without an answer.
+- Only its owner may use a tunnel. A control connection that comes back as a new client owns none
+  of the old ones, so the proxy closes them and makes new ones. When Rax ends before it closed its
+  tunnels, the next proxy in that session closes those that carry its label and have no owner.
 
 ## Rex's built-in Tailscale
 

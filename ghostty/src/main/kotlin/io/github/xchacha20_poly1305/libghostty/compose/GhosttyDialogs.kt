@@ -15,16 +15,24 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import io.github.xchacha20_poly1305.libghostty.R
 
+/** An entry the app adds to the link menu, between Open link and Copy link, for the links [appliesTo] accepts. */
+public class GhosttyLinkAction(
+    public val label: String,
+    public val appliesTo: (url: String) -> Boolean = { true },
+    public val onClick: (url: String) -> Unit,
+)
+
 /**
  * Shows the prompts a [GhosttyTerminal] raises: unsafe pastes, clipboard reads and link menus. [confirmColor] is
  * for the buttons and menu items that act, and [dismissColor] for Cancel. A color left [Color.Unspecified] keeps
- * Material's default.
+ * Material's default. [linkActions] are the app's own entries of the link menu.
  */
 @Composable
 public fun GhosttyDialogs(
     state: GhosttyTerminalState,
     confirmColor: Color = Color.Unspecified,
     dismissColor: Color = Color.Unspecified,
+    linkActions: List<GhosttyLinkAction> = emptyList(),
 ) {
     val request = state.dialogRequest ?: return
     when (request) {
@@ -69,28 +77,22 @@ public fun GhosttyDialogs(
             title = { Text(request.url) },
             text = {
                 Column {
-                    Text(
-                        stringResource(R.string.ghostty_open_link),
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable {
+                    LinkMenuItem(stringResource(R.string.ghostty_open_link), confirmColor) {
+                        state.dialogRequest = null
+                        request.openLink()
+                    }
+                    linkActions.forEach { action ->
+                        if (action.appliesTo(request.url)) {
+                            LinkMenuItem(action.label, confirmColor) {
                                 state.dialogRequest = null
-                                request.openLink()
+                                action.onClick(request.url)
                             }
-                            .padding(vertical = 12.dp),
-                        color = confirmColor,
-                    )
-                    Text(
-                        stringResource(R.string.ghostty_copy_link),
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                state.dialogRequest = null
-                                request.copyUrl()
-                            }
-                            .padding(vertical = 12.dp),
-                        color = confirmColor,
-                    )
+                        }
+                    }
+                    LinkMenuItem(stringResource(R.string.ghostty_copy_link), confirmColor) {
+                        state.dialogRequest = null
+                        request.copyUrl()
+                    }
                 }
             },
             confirmButton = {},
@@ -99,6 +101,11 @@ public fun GhosttyDialogs(
             },
         )
     }
+}
+
+@Composable
+private fun LinkMenuItem(label: String, color: Color, onClick: () -> Unit) {
+    Text(label, Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 12.dp), color = color)
 }
 
 @Composable

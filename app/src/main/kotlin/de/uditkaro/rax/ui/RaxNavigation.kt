@@ -27,6 +27,8 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import de.uditkaro.rax.AppGraph
+import de.uditkaro.rax.ui.browser.BrowserScreen
+import de.uditkaro.rax.ui.browser.BrowserViewModel
 import de.uditkaro.rax.ui.home.HomeRoute
 import de.uditkaro.rax.ui.home.SideList
 import de.uditkaro.rax.ui.hosts.HostEditorRoute
@@ -44,6 +46,8 @@ import kotlinx.serialization.Serializable
 sealed interface Screen : NavKey {
     @Serializable data object Home : Screen
     @Serializable data class Terminal(val hostId: String, val sessionId: String, val windowId: String, val blockId: String?) : Screen
+    /** Shows [url] as the computer loads it, through tunnels in the session the link came from. */
+    @Serializable data class Browser(val hostId: String, val sessionId: String, val url: String) : Screen
     /** Edits [hostId], or adds a host filled in with [name], [address] and [tailnet]. */
     @Serializable data class HostEditor(
         val hostId: String?,
@@ -143,6 +147,7 @@ fun RaxNavigation(graph: AppGraph, system: SystemActions, pendingOpen: Screen.Te
                     }
                 }
                 val onBack = { backStack.close(key) }
+                val open: (Screen) -> Unit = { backStack.openFrom(key, it) }
                 if (wide) {
                     DisposableEffect(vm) {
                         workspace.terminal = vm
@@ -159,10 +164,16 @@ fun RaxNavigation(graph: AppGraph, system: SystemActions, pendingOpen: Screen.Te
                         actions = workspace.actions,
                         onActions = { workspace.actions = it },
                         onBack = onBack,
+                        open = open,
                     )
                 } else {
-                    TerminalScreen(graph, system, vm, onBack = onBack)
+                    TerminalScreen(graph, system, vm, onBack = onBack, open = open)
                 }
+            }
+            entry<Screen.Browser> { key ->
+                val app = LocalContext.current.applicationContext as Application
+                val vm = viewModel { BrowserViewModel(app, key.hostId, key.sessionId) }
+                BrowserScreen(vm, key.url, onClose = { backStack.close(key) })
             }
             entry<Screen.HostEditor> { key -> HostEditorRoute(graph, system, key, onClose = { backStack.close(key) }) }
             entry<Screen.Tailscale> { key ->

@@ -8,7 +8,7 @@ An Android client for [Rex](https://www.superlogical.com/rex), so you can check 
   <img src="docs/screenshots/keyboard.webp" width="260" alt="Typing to Codex with the keyboard and the extra key row">
 </p>
 
-Rax lets you browse your sessions, open a live terminal, send files, and get notified when a program like Claude Code or Codex needs you. It also bundles its own Tailscale node, so it reaches your tailnet without turning on a VPN for your whole phone.
+Rax lets you browse your sessions, open a live terminal, send and get files, open a link from the terminal on your computer's network, and get notified when a program like Claude Code or Codex needs you. It also bundles its own Tailscale node, so it reaches your tailnet without turning on a VPN for your whole phone.
 
 ## Install
 

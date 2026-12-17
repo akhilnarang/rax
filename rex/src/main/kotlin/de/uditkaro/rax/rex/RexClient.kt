@@ -694,9 +694,14 @@ class RexClient(
 
     companion object {
         /** The revision Rax is written against. */
-        const val API_REVISION = 11
+        const val API_REVISION = 14
         /** The oldest revision whose messages Rax understands. */
         const val API_MIN_REVISION = 11
+
+        /** The revision that added `download_begin`. */
+        const val DOWNLOAD_REVISION = 13
+        /** The revision that added tunnel blocks. */
+        const val TUNNEL_REVISION = 14
         const val CONTROL_SUBPROTOCOL = "rex.control.v1"
         private const val HANDSHAKE_TIMEOUT_MS = 12_000L
 

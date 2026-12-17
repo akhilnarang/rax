@@ -16,6 +16,7 @@ import de.uditkaro.rax.rex.PaneTheme
 import de.uditkaro.rax.rex.RexException
 import de.uditkaro.rax.rex.RexHost
 import de.uditkaro.rax.rex.WindowView
+import de.uditkaro.rax.rex.download
 import de.uditkaro.rax.rex.upload
 import de.uditkaro.rax.ui.home.Link
 import de.uditkaro.rax.ui.home.TabRow
@@ -352,18 +353,18 @@ class TerminalViewModel(
         show(PaneTarget(windowId, block))
     }
 
-    private val _sending = MutableStateFlow<Sending?>(null)
+    private val _transfer = MutableStateFlow<Transfer?>(null)
 
-    /** Files on their way to the computer, or null. */
-    val sending: StateFlow<Sending?> = _sending.asStateFlow()
+    /** Files on their way to the computer or from it, or null. */
+    val transfer: StateFlow<Transfer?> = _transfer.asStateFlow()
 
-    /** The parent of each [send], so Stop ends the one going out and those waiting. */
-    private val sends = SupervisorJob(viewModelScope.coroutineContext.job)
-    private var lastSend: Job? = null
+    /** The parent of each transfer, so Stop ends the one under way and those waiting. */
+    private val transfers = SupervisorJob(viewModelScope.coroutineContext.job)
+    private var lastTransfer: Job? = null
 
     /**
-     * Sends the files behind [uris] to the computer, and the shown pane gets their paths as a paste. Sends
-     * go one after another. [release] runs once the files have been read or the send failed.
+     * Sends the files behind [uris] to the computer, and the pane that gets the keys gets their paths as a paste.
+     * Transfers go one after another. [release] runs once the files have been read or the send failed.
      */
     fun send(uris: List<Uri>, release: () -> Unit = {}) {
         val rex = live?.rex
@@ -373,8 +374,8 @@ class TerminalViewModel(
             return
         }
         val app = getApplication<Application>()
-        val before = lastSend
-        lastSend = viewModelScope.launch(sends) {
+        val before = lastTransfer
+        lastTransfer = viewModelScope.launch(transfers) {
             val temps = ArrayList<File>()
             try {
                 before?.join()
@@ -389,24 +390,65 @@ class TerminalViewModel(
                 }
                 val total = files.sumOf { it.size }
                 val first = files.first().name
-                _sending.value = Sending(first, files.size, 0, total)
-                rex.upload(sessionId, pane, files) { sent -> _sending.value = Sending(first, files.size, sent, total) }
+                _transfer.value = Transfer(first, files.size, 0, total)
+                rex.upload(sessionId, pane, files) { sent -> _transfer.value = Transfer(first, files.size, sent, total) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Couldn't send ${uris.size} file(s)", e)
                 sendFailed(e, uris.size)
             } finally {
-                _sending.value = null
+                _transfer.value = null
                 release()
                 withContext(NonCancellable + Dispatchers.IO) { temps.forEach { it.delete() } }
             }
         }
     }
 
-    /** Stops the send going out and those waiting. Rex then types nothing and keeps nothing of them. */
-    fun stopSending() {
-        sends.children.forEach { it.cancel() }
+    /**
+     * Saves the file at [path] on the computer to the phone's Downloads, through the pane that gets the keys.
+     * Transfers go one after another.
+     */
+    fun receive(path: String) {
+        val rex = live?.rex ?: return
+        val pane = _target.value?.blockId ?: return
+        val app = getApplication<Application>()
+        val before = lastTransfer
+        lastTransfer = viewModelScope.launch(transfers) {
+            var saving: PendingDownload? = null
+            try {
+                before?.join()
+                var name = path.substringAfterLast('/').substringAfterLast('\\')
+                var total = 0L
+                _transfer.value = Transfer(name, 1, 0, total, incoming = true)
+                rex.download(
+                    sessionId, pane, path,
+                    open = { file ->
+                        name = file.name
+                        total = file.size
+                        app.newDownload(name).also { saving = it }.stream
+                    },
+                    progress = { read -> _transfer.value = Transfer(name, 1, read, total, incoming = true) },
+                )
+                val saved = withContext(Dispatchers.IO) { saving?.publish() } ?: name
+                saving = null
+                Toast.makeText(app, app.getString(R.string.receive_saved, saved), Toast.LENGTH_SHORT).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Couldn't get a file", e)
+                val offline = e is RexException && e.replyLost
+                Toast.makeText(app, if (offline) R.string.action_failed_offline else R.string.receive_failed, Toast.LENGTH_SHORT).show()
+            } finally {
+                _transfer.value = null
+                saving?.let { withContext(NonCancellable + Dispatchers.IO) { runCatching { it.discard() } } }
+            }
+        }
+    }
+
+    /** Stops the transfer under way and those waiting. Rex then types nothing and keeps nothing of a send. */
+    fun stopTransfers() {
+        transfers.children.forEach { it.cancel() }
     }
 
     private fun sendFailed(e: Exception?, count: Int) {

@@ -115,6 +115,7 @@ dependencies {
     implementation(libs.androidx.navigation3.ui)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.browser)
+    implementation(libs.androidx.webkit)
     implementation(libs.androidx.profileinstaller)
     implementation(libs.androidx.camera.camera2)
     implementation(libs.androidx.camera.lifecycle)

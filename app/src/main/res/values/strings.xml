@@ -129,11 +129,23 @@
     <string name="text_box_send">Send</string>
     <string name="sending_file">Sending %1$s</string>
     <string name="sending_files">Sending %1$d files</string>
-    <string name="sending_stop">Stop sending</string>
+    <string name="receiving_file">Getting %1$s</string>
+    <string name="transfer_stop">Stop</string>
     <string name="send_failed">Couldn’t send the file</string>
     <string name="send_failed_many">Couldn’t send the files</string>
     <string name="send_too_large">Too large to send</string>
     <string name="send_needs_update">Update Rex on the computer to send files</string>
+    <string name="receive_saved">Saved %1$s to Downloads</string>
+    <string name="receive_failed">Couldn’t get the file</string>
+    <string name="files_up">Up one folder</string>
+    <string name="files_empty">This folder is empty</string>
+    <string name="files_unreadable">Can’t open this folder</string>
+    <string name="files_truncated">This folder has more items than Rax lists.</string>
+    <string name="action_open_on_host_network">Open on host network</string>
+    <string name="browser_reload">Reload</string>
+    <string name="browser_failed">Can’t open %1$s from %2$s</string>
+    <string name="browser_untrusted">This phone doesn’t trust the certificate of %1$s</string>
+    <string name="browser_open_anyway">Open anyway</string>
 
     <string name="key_esc">Escape</string>
     <string name="key_ctrl">Control</string>
@@ -169,6 +181,7 @@
     <string name="action_split_down">Split down</string>
     <string name="action_text_box">Type in a text box</string>
     <string name="action_send_files">Send files</string>
+    <string name="action_get_files">Get files</string>
     <string name="action_rename_pane">Rename pane</string>
     <string name="action_close_pane">Close pane</string>
     <string name="action_new_tab">New tab</string>

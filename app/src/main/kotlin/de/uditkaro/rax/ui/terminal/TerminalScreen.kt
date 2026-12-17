@@ -103,11 +103,14 @@ import de.uditkaro.rax.ui.components.IconAction
 import de.uditkaro.rax.ui.components.PrimaryButton
 import de.uditkaro.rax.ui.components.ProgramGlyph
 import de.uditkaro.rax.ui.components.RaxIcon
+import de.uditkaro.rax.ui.Screen
 import de.uditkaro.rax.ui.SystemActions
+import de.uditkaro.rax.ui.browser.canBrowseOnHost
 import de.uditkaro.rax.ui.home.tabRow
 import de.uditkaro.rax.ui.tailnet.rememberTailnetSignIn
 import io.github.xchacha20_poly1305.libghostty.GhosttyTerminalSession
 import io.github.xchacha20_poly1305.libghostty.compose.GhosttyDialogs
+import io.github.xchacha20_poly1305.libghostty.compose.GhosttyLinkAction
 import io.github.xchacha20_poly1305.libghostty.compose.GhosttyJumpToBottomButton
 import io.github.xchacha20_poly1305.libghostty.compose.GhosttyTerminal
 import io.github.xchacha20_poly1305.libghostty.compose.GhosttyTerminalState
@@ -117,7 +120,7 @@ import kotlin.math.min
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel, onBack: () -> Unit) {
+fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel, onBack: () -> Unit, open: (Screen) -> Unit) {
     val c = Rax.colors
     val settings by graph.settings.collectAsStateWithLifecycle()
     val themes by graph.themes.collectAsStateWithLifecycle()
@@ -128,7 +131,7 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
     val session = paneSession(pane)
     val view = paneView(vm, pane)
     val working by vm.working.collectAsStateWithLifecycle()
-    val sending by vm.sending.collectAsStateWithLifecycle()
+    val transfer by vm.transfer.collectAsStateWithLifecycle()
     val signIn = rememberTailnetSignIn(graph)
     val s = settings ?: return
     val theme = activeTheme(s, themes ?: return)
@@ -246,7 +249,7 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
                         )
                     }
                     // The side padding keeps the pill clear of the jump to bottom button.
-                    SendingPill(sending, vm::stopSending, Modifier.align(Alignment.BottomCenter).padding(horizontal = 72.dp, vertical = 12.dp))
+                    TransferPill(transfer, vm::stopTransfers, Modifier.align(Alignment.BottomCenter).padding(horizontal = 72.dp, vertical = 12.dp))
                     PaneOverlay(
                         // The pane can be ready before its font has loaded.
                         view = if (font == null && view.takesInput) PaneView.Loading(false, 0) else view,
@@ -346,10 +349,13 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
     }
 
     PaneSheets(graph, vm, header, target, actions, onActions = { actions = it }, onTextBox = { textBox = true }, onLeave = onBack)
-    TerminalDialogs(terminalState)
+    TerminalDialogs(vm, terminalState, open)
 }
 
-/** The actions of [target]'s pane, tab and session while [actions] is set, and the picker for the files to send. */
+/**
+ * The actions of [target]'s pane, tab and session while [actions] is set, and what they open: the picker for the
+ * files to send, and the computer's files.
+ */
 @Composable
 internal fun PaneSheets(
     graph: AppGraph,
@@ -362,6 +368,7 @@ internal fun PaneSheets(
     onLeave: () -> Unit,
 ) {
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> vm.send(uris) }
+    var files by remember { mutableStateOf(false) }
     val tab = header.tab
     if (actions && target != null && tab != null) {
         ActionsSheet(
@@ -373,18 +380,26 @@ internal fun PaneSheets(
             paneTitle = header.panes.firstOrNull { it.id == target.blockId }?.title ?: tab.title,
             sessionName = header.sessionName,
             onSendFiles = { pickFiles.launch(arrayOf("*/*")) },
+            onGetFiles = { files = true },
             onTextBox = onTextBox,
             onDismiss = { onActions(false) },
             onLeave = onLeave,
         )
     }
+    if (files && target != null) FilesSheet(vm, target.blockId, onDismiss = { files = false })
 }
 
 /** The prompts that [terminal] raises: it asks before an unsafe paste, and offers a tapped link. */
 @Composable
-internal fun TerminalDialogs(terminal: GhosttyTerminalState) {
+internal fun TerminalDialogs(vm: TerminalViewModel, terminal: GhosttyTerminalState, open: (Screen) -> Unit) {
     val c = Rax.colors
-    GhosttyDialogs(terminal, confirmColor = c.link, dismissColor = c.textSecondary)
+    // A web link also opens in a browser whose requests leave from the computer, which reaches its localhost.
+    val onHostNetwork = GhosttyLinkAction(
+        label = stringResource(R.string.action_open_on_host_network),
+        appliesTo = { link -> WEB_LINK.any { link.startsWith(it, ignoreCase = true) } && vm.host.value?.canTunnel == true && canBrowseOnHost() },
+        onClick = { open(Screen.Browser(vm.hostId, vm.sessionId, it)) },
+    )
+    GhosttyDialogs(terminal, confirmColor = c.link, dismissColor = c.textSecondary, linkActions = listOf(onHostNetwork))
 }
 
 /**
@@ -488,14 +503,14 @@ internal fun TabBar(
     }
 }
 
-/** How far the files on their way to the computer are, with a button that stops them. */
+/** How far the files on their way to the computer or from it are, with a button that stops them. */
 @Composable
-internal fun SendingPill(sending: Sending?, onStop: () -> Unit, modifier: Modifier) {
+internal fun TransferPill(transfer: Transfer?, onStop: () -> Unit, modifier: Modifier) {
     val c = Rax.colors
     // Keeps the last value while the pill fades out.
-    var last by remember { mutableStateOf(sending) }
-    if (sending != null) last = sending
-    AnimatedVisibility(sending != null, modifier, enter = fadeIn(), exit = fadeOut()) {
+    var last by remember { mutableStateOf(transfer) }
+    if (transfer != null) last = transfer
+    AnimatedVisibility(transfer != null, modifier, enter = fadeIn(), exit = fadeOut()) {
         val shown = last ?: return@AnimatedVisibility
         Row(
             Modifier.clip(RoundedCornerShape(22.dp)).background(c.card).padding(start = 14.dp),
@@ -510,14 +525,18 @@ internal fun SendingPill(sending: Sending?, onStop: () -> Unit, modifier: Modifi
                 strokeWidth = 2.5.dp,
             )
             Text(
-                if (shown.count > 1) stringResource(R.string.sending_files, shown.count) else stringResource(R.string.sending_file, shown.name),
+                when {
+                    shown.incoming -> stringResource(R.string.receiving_file, shown.name)
+                    shown.count > 1 -> stringResource(R.string.sending_files, shown.count)
+                    else -> stringResource(R.string.sending_file, shown.name)
+                },
                 Modifier.weight(1f, fill = false),
                 style = RaxType.footnote,
                 color = c.text,
                 maxLines = 1,
                 overflow = TextOverflow.MiddleEllipsis,
             )
-            IconAction(R.drawable.ic_close, stringResource(R.string.sending_stop), onStop, tint = c.textSecondary)
+            IconAction(R.drawable.ic_close, stringResource(R.string.transfer_stop), onStop, tint = c.textSecondary)
         }
     }
 }
@@ -731,6 +750,9 @@ internal fun paneView(vm: TerminalViewModel, pane: OpenPane?): PaneView {
 
 /** The top bar's least height below the status bar. It grows with the font size. */
 private val TOP_BAR_HEIGHT = 60.dp
+
+/** How the links start that a browser on the computer's network can open. */
+private val WEB_LINK = listOf("http://", "https://")
 
 /** How far the pane switcher's card sits inside its touch area, above and below. */
 private val SWITCHER_CARD_INSET = 2.dp

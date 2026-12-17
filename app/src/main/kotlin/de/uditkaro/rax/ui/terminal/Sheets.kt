@@ -47,6 +47,7 @@ fun ActionsSheet(
     paneTitle: String,
     sessionName: String,
     onSendFiles: () -> Unit,
+    onGetFiles: () -> Unit,
     onTextBox: () -> Unit,
     onDismiss: () -> Unit,
     onLeave: () -> Unit,
@@ -91,6 +92,9 @@ fun ActionsSheet(
                 Group(dividerInset = 52.dp) {
                     row { SheetRow(R.drawable.ic_edit_note, stringResource(R.string.action_text_box)) { dismissThen(onTextBox) } }
                     row { SheetRow(R.drawable.ic_upload, stringResource(R.string.action_send_files)) { dismissThen(onSendFiles) } }
+                    if (vm.host.value?.canDownload == true) {
+                        row { SheetRow(R.drawable.ic_download, stringResource(R.string.action_get_files)) { dismissThen(onGetFiles) } }
+                    }
                     row {
                         SheetRow(R.drawable.ic_splitscreen_right, stringResource(R.string.action_split_right)) {
                             dismissThen { vm.openPane { it.split(sid, blockId, vertical = false)?.let { pane -> PaneTarget(windowId, pane) } } }

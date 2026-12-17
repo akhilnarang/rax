@@ -2,12 +2,14 @@
 
 This spec describes how a client talks to a Rex server: transport, authentication, the control
 connection, the data model, terminal streaming, input, operations, attention events, and how to
-notice protocol changes. It covers API revision 11.
+notice protocol changes. It covers API revision 14, the revision Rax speaks.
 
-The complete reference for every method and event of revision 11 is the server's own document,
-kept in this repository as `docs/rex-schema/llms.txt` (prose) and `docs/rex-schema/api-help.json`
-plus `docs/rex-schema/block-creators.json` (JSON Schemas). This spec selects what Rax needs, adds
-what those documents leave out, and records what probing showed.
+The complete reference for every method and event is the server's own document, kept in this
+repository as `docs/rex-schema/llms.txt` (prose) and `docs/rex-schema/api-help.json` plus
+`docs/rex-schema/block-creators.json` (JSON Schemas). That copy describes the newest revision of
+the Rex it was recorded from, and Rex translates each message for a client that speaks an older
+one. This spec selects what Rax needs, adds what those documents leave out, and records what
+probing showed.
 
 ## 0. Versions and sources
 
@@ -19,6 +21,12 @@ Inspected on 2026-11-07:
 | Server binary | `rex 0.0.1793890641-gaf0c20`, commit af0c204859ccf584d9392e154d8d9b4e2124635f, built 2026-11-05T14:57:21Z, darwin_arm64, Go 1.27.3 |
 | API revision | 11, server speaks 0 to 11 |
 | libghostty (Go module in the binary) | `go.mitchellh.com/libghostty v0.0.0-20261021212106-df1957cbff56` |
+
+Sections 5.11 and 5.12 were probed on 2026-12-17 against Rex 1.0.1 (commit
+fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0, API revisions 0 to 31), with a client at revision 14.
+Revisions 12 to 14 add to revision 11 and change none of its messages: 12 adds `listeners` to the
+server status, 13 adds `download_begin`, and 14 adds tunnel blocks. A method from a newer revision
+than the connection's fails with `revision_too_low` (400), as `download_begin` does at revision 11.
 
 The binary at `/Applications/Rex Beta.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex` and the
 one at `~/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex`
@@ -616,6 +624,7 @@ it returned only that screen (173 bytes).
 | 1011 | `data provider failed` | **(server doc)** |
 | 1013 | `data reconnect required` | Start over with a new ticket **(server doc)** |
 | 4000 | `block closed` | Block closed (observed after `exit`). Do not reconnect |
+| 4006 | `data stream broke a rule` | An upload that ended short of its size, or a tunnel stream from a client that does not own the tunnel |
 | 1002/1008/1011/1013 | `data handshake rejected` | After a REJECT (observed 1008) |
 
 ### 5.10 Sending files
@@ -641,6 +650,60 @@ arrived. Observed with `tools/rex-probe/upload.py`; the rules quoted are from th
 Typed for `photo one.png`, bracketed paste on:
 `ESC[200~/<state dir>/uploads/<pid>/<client>/<uuid>/photo\ one.png ESC[201~` (spaces escaped with a backslash,
 a space after each path).
+
+### 5.11 Receiving files
+
+A client lists directories on the pane's computer and reads a file from it. Observed with
+`tools/rex-probe/download.py`.
+
+- `com.superlogical.terminal.list_dir` with `args` `{"path","files":true}` (any revision Rax speaks). Reply
+  `{"path","home","status","entries":[{"name","file"?,"symlink"?}],"truncated"}`. `path` is absolute, and an
+  empty request path is the directory of the pane's foreground process. `status` is `ok`, `missing`,
+  `not_dir` or `denied`, and `entries` is empty unless it is `ok`. Entries come in the filesystem's order,
+  hidden ones included. `file` is set for anything that is not a directory, and a link counts as what it
+  leads to. A link that leads nowhere is left out. Without `limit`, a reply holds at most 2000 entries, and
+  `truncated` says that more exist.
+- `com.superlogical.terminal.download_begin` (revision 13) with `args`
+  `{"ref":"download:<new lower-case UUID>","path"}`. Reply `{"ticket","expires_in_ms","path","name","size",
+  "modified_at"}`, and `version` when the file did not change in the last second. Errors: `not_found` (no
+  such file, or a link that leads nowhere), `bad_request` (a directory, a file Rex may not read, a bad
+  `ref`).
+- A relative path did not always work: the same call answered `bad_request` (`working directory is unknown,
+  so give an absolute path`) a moment after it had worked. Rax sends absolute paths, built from the `path`
+  of a listing.
+- Open `/api/data` with subprotocol `rex.data.bytes.v1` and the ticket. Rex sends the file in binary
+  messages (32768 bytes each observed), then one empty message, and closes with 1000. Any other close code
+  means the file is incomplete. An empty file is the empty message alone. A client that closes early ends
+  the transfer.
+
+### 5.12 Tunnels
+
+A tunnel block connects onward from the server's computer for its owner, one TCP connection per data
+stream (revision 14). Observed with `tools/rex-probe/tunnel.py`.
+
+- Create: `session.new_block` with `{"session_id","flavor":"com.superlogical.tunnel.dial","label",
+  "options":{"host","port"}}`. Reply `{"block_id","revision"}`. The block is detached: `session.view` does
+  not show it, and `session.list_blocks` does, with `label`, `flavor`, `placement: "detached"` and `owner`.
+  The calling client owns it if it has attached the session (`block_owner_changed` with reason `create`).
+- Connect: `data.connect` with `{"session_id","block_id","data_ref_id":"conn:<name>","subprotocol":
+  "rex.data.bytes.v1"}`, then HELLO as in 5.2. The client chooses the name. Rex then connects to
+  `host:port` and resolves the name itself, so `localhost` is the server's own.
+- Bytes go both ways in binary messages of at most 65536 bytes (a larger one closes the stream with 1009).
+  An empty message is a TCP half-close in that direction. When the far end has closed, Rex sends the empty
+  message and keeps the stream open until the client sends its own or closes. With both sides ended, Rex
+  closes with 1000.
+- A target that refuses the connection, or a name that does not resolve, still gets WELCOME, and the stream
+  then closes with 1001 (`data provider canceled`) and no bytes.
+- Only the owner may open streams. Another client's stream gets WELCOME and then 4006. `session.own_block`
+  with the tunnel in `block_ids` and `mode: "take"` makes the caller the owner.
+- An owner that resumes its control connection (3.6) keeps its tunnels. One that comes back as a new client
+  finds them without an owner, and its streams get 4006 until it takes them.
+- `block.close` closes a tunnel (`block_closed`), and `data.connect` for it then fails with `not_found`.
+  A tunnel whose owner is gone stays until its session ends.
+- `com.superlogical.tunnel.info` reports `{"flavor","target","last_owner","connections"}`.
+
+Rax's `HostProxy` is an HTTP proxy on the phone's loopback address built on these: one dial tunnel per
+host and port, and one stream per connection of the browser.
 
 ## 6. Input
 
@@ -863,7 +926,7 @@ data ← 82 03                                           (count lower than what 
 | `features[]`, `carriers[]` | welcome | New optional behaviors |
 | Method schemas | `GET /api/help`, `rex api list --json` (`methods[].input_schema`, `output_schema`, examples, notes) | Method changes |
 | Block event and method schemas | `block_creator.list` (`creators[].api.events`, `.methods`, `flavors[].options_schema`) | Terminal event changes |
-| Prose spec | `GET /llms.txt` ("It describes API revision 11") | Doc changes |
+| Prose spec | `GET /llms.txt` ("It describes API revision 31") | Doc changes |
 | libghostty version | `go version -m <rex binary>` → `dep go.mitchellh.com/libghostty v0.0.0-…-df1957cbff56` | Snapshot format risk |
 | App build | `Info.plist` `CFBundleShortVersionString` 0.1.0, `CFBundleVersion` 1829, `RexSourceCommit` | App updates |
 
@@ -900,7 +963,7 @@ The installed server can differ from the running one until the server restarts. 
 
 ### 10.3 Runtime policy for Rax
 
-1. Send `api_revision` = the revision Rax was built against (11) and `api_min_revision` = the oldest it implements.
+1. Send `api_revision` = the revision Rax was built against (14) and `api_min_revision` = the oldest it implements (11).
 2. Close 1008 with reason ending `update the server` or `update the client`: show that reason.
 3. Welcome `api_revision` lower than Rax's: the server is older; disable features newer than that revision and expect `method_not_found`.
 4. `api_server_revision` higher than Rax's: keep working (the server translates to Rax's revision) and show a non-blocking "Rex is newer than this app" notice once per server `rex_version`.
@@ -967,6 +1030,8 @@ All in `tools/rex-probe/`, run with a Python that has `websockets` (tested with 
 | `scope.py URL` | What an unattached connection can call and hear per `event_scope` |
 | `bigsnap.py URL` | GHOSTSNP records with long scrollback and the alternate screen |
 | `handshake.py URL` | Revisions, close codes, Origin, compression, HTTP endpoints |
+| `upload.py URL`, `download.py URL` | Files to and from a pane's computer (5.10, 5.11) |
+| `tunnel.py URL` | A dial tunnel: streams, half-close, failures, owners (5.12) |
 | `stream.py URL LABEL OUT [SECONDS] [BLOCK]` | Save a block's stream to a file |
 | `ghostsnp.py FILE` | Walk GHOSTSNP records, check CRCs, find the snapshot end |
 | `welcome.py URL` | Read-only welcome, `server.whoami`, `server.version` |

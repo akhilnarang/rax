@@ -1,7 +1,7 @@
 {
-  "api_revision": 11,
-  "commit": "af0c204859ccf584d9392e154d8d9b4e2124635f",
+  "api_revision": 31,
+  "commit": "fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0",
   "dirty": false,
   "platform": "darwin_arm64",
-  "rex_version": "0.0.1793890641-gaf0c20"
+  "rex_version": "1.0.1"
 }

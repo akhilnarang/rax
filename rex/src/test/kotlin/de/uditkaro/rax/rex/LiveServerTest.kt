@@ -109,4 +109,153 @@ class LiveServerTest {
         host.endSession(first)
         host.endSession(second)
     }
+
+    /** A new session that this connection has attached, so Rex takes calls that name it. */
+    private suspend fun attachedSession(host: RexHost, label: String): Pair<String, String> {
+        val sessionId = host.createSession(label).first
+        val state = withTimeout(15_000) {
+            host.state.first { it.canCall(sessionId) && it.session(sessionId)?.view?.tabs?.firstOrNull()?.primaryBlockId != null }
+        }
+        return sessionId to state.session(sessionId)!!.view!!.tabs.first().primaryBlockId!!
+    }
+
+    @Test
+    fun listsADirectoryAndReadsItsFiles() = live { host, _ ->
+        val dir = java.nio.file.Files.createTempDirectory("rax-live-download").toFile()
+        val big = ByteArray(3 * 1024 * 1024 + 17) { (it * 31).toByte() }
+        java.io.File(dir, "big file.bin").writeBytes(big)
+        java.io.File(dir, "empty").writeBytes(ByteArray(0))
+        java.io.File(dir, "sub").mkdir()
+        val (sessionId, blockId) = attachedSession(host, "rax-live-download")
+        try {
+            assertTrue(host.state.value.canDownload)
+            val listed = host.listDir(sessionId, blockId, dir.absolutePath)
+            assertTrue(listed.readable)
+            assertEquals(
+                setOf(RemoteEntry("big file.bin", true), RemoteEntry("empty", true), RemoteEntry("sub", false)),
+                listed.entries.toSet(),
+            )
+            assertEquals(listed.path, remoteParent(remoteChild(listed.path, "sub")))
+            assertTrue(host.listDir(sessionId, blockId, "").readable)
+            assertEquals(false, host.listDir(sessionId, blockId, remoteChild(listed.path, "missing")).readable)
+
+            val out = java.io.ByteArrayOutputStream()
+            var file: RemoteFile? = null
+            var read = 0L
+            host.download(sessionId, blockId, remoteChild(listed.path, "big file.bin"), { file = it; out }) { read = it }
+            assertEquals("big file.bin", file!!.name)
+            assertEquals(big.size.toLong(), file!!.size)
+            assertEquals(big.size.toLong(), read)
+            assertTrue(big.contentEquals(out.toByteArray()))
+
+            val empty = java.io.ByteArrayOutputStream()
+            host.download(sessionId, blockId, remoteChild(listed.path, "empty"), { empty }) {}
+            assertEquals(0, empty.size())
+
+            val refused = runCatching { host.download(sessionId, blockId, remoteChild(listed.path, "sub"), { out }) {} }.exceptionOrNull()
+            assertEquals("bad_request", (refused as RexException).code)
+            val missing = runCatching { host.download(sessionId, blockId, remoteChild(listed.path, "missing"), { out }) {} }.exceptionOrNull()
+            assertEquals("not_found", (missing as RexException).code)
+        } finally {
+            host.endSession(sessionId)
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aProxyReachesWhatTheComputerReaches() = live { host, scope ->
+        val origin = mockwebserver3.MockWebServer()
+        origin.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest): mockwebserver3.MockResponse =
+                mockwebserver3.MockResponse.Builder()
+                    .body("${request.method} ${request.target} ${request.body?.utf8().orEmpty()}")
+                    .build()
+        }
+        origin.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
+        val (sessionId, _) = attachedSession(host, "rax-live-proxy")
+        assertTrue(host.state.value.canTunnel)
+        val proxy = HostProxy.open(host, sessionId, scope)
+        suspend fun tunnelBlocks(): Int {
+            val reply = host.client.call("session.list_blocks", kotlinx.serialization.json.buildJsonObject {
+                put("session_id", kotlinx.serialization.json.JsonPrimitive(sessionId))
+            })
+            return (reply["blocks"] as kotlinx.serialization.json.JsonArray).count {
+                (it as kotlinx.serialization.json.JsonObject).str("flavor") == "com.superlogical.tunnel.dial"
+            }
+        }
+        try {
+            val address = java.net.InetSocketAddress("127.0.0.1", proxy.port)
+            // Like a browser, the client sends the password only after the proxy asked for it.
+            var challenges = 0
+            val browser = OkHttpClient.Builder()
+                .proxy(java.net.Proxy(java.net.Proxy.Type.HTTP, address))
+                .proxyAuthenticator { _, response ->
+                    challenges++
+                    assertTrue(response.header("Proxy-Authenticate")!!.contains(proxy.realm))
+                    if (response.request.header("Proxy-Authorization") != null) return@proxyAuthenticator null
+                    response.request.newBuilder().header("Proxy-Authorization", okhttp3.Credentials.basic(proxy.user, proxy.password)).build()
+                }
+                .build()
+            fun get(url: String) = browser.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { it.code to it.body.string() }
+
+            assertEquals(200 to "GET /hello?x=1 ", get("http://127.0.0.1:${origin.port}/hello?x=1"))
+            assertEquals(1, challenges)
+            val seen = origin.takeRequest()
+            assertEquals(null, seen.headers["Proxy-Authorization"])
+            assertEquals("close", seen.headers["Connection"])
+            // The computer looks the name up, and each host and port gets its own tunnel.
+            assertEquals(200 to "GET /named ", get("http://localhost:${origin.port}/named"))
+            assertEquals(2, tunnelBlocks())
+
+            val body = "x".repeat(200_000)
+            val posted = browser.newCall(
+                okhttp3.Request.Builder().url("http://127.0.0.1:${origin.port}/post")
+                    .post(okhttp3.RequestBody.create(null, body.toByteArray())).build(),
+            ).execute().use { it.body.string() }
+            assertEquals("POST /post $body", posted)
+
+            // CONNECT carries any bytes, as it does for https.
+            java.net.Socket().use { socket ->
+                socket.connect(address, 5_000)
+                socket.soTimeout = 10_000
+                val auth = okhttp3.Credentials.basic(proxy.user, proxy.password)
+                socket.getOutputStream().write("CONNECT 127.0.0.1:${origin.port} HTTP/1.1\r\nProxy-Authorization: $auth\r\n\r\n".toByteArray())
+                val input = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                assertEquals("HTTP/1.1 200 Connection established", input.readLine())
+                assertEquals("", input.readLine())
+                socket.getOutputStream().write("GET /tunnelled HTTP/1.1\r\nHost: x\r\n\r\n".toByteArray())
+                val answer = generateSequence { input.readLine() }.takeWhile { it.isNotEmpty() }.toList()
+                assertEquals("HTTP/1.1 200 OK", answer.first())
+                val length = answer.first { it.startsWith("Content-Length:", ignoreCase = true) }.substringAfter(':').trim().toInt()
+                assertEquals("GET /tunnelled ", String(CharArray(length).also { input.read(it) }))
+            }
+
+            // Without the password, a request gets no further than the proxy.
+            val stranger = OkHttpClient.Builder().proxy(java.net.Proxy(java.net.Proxy.Type.HTTP, address)).build()
+            val before = origin.requestCount
+            stranger.newCall(okhttp3.Request.Builder().url("http://127.0.0.1:${origin.port}/stranger").build()).execute().use {
+                assertEquals(407, it.code)
+            }
+            assertEquals(before, origin.requestCount)
+
+            // A port that nothing listens on fails, and does not wait.
+            val closed = java.net.ServerSocket(0).use { it.localPort }
+            assertTrue(runCatching { get("http://127.0.0.1:$closed/") }.exceptionOrNull() is java.io.IOException)
+
+            // A connection that comes back as a new client owns no tunnel, so the proxy makes a new one
+            // and closes those it had.
+            val oldClient = host.state.value.clientId
+            host.stop()
+            host.start()
+            withTimeout(15_000) { host.state.first { it.clientId != null && it.clientId != oldClient && it.canCall(sessionId) } }
+            assertEquals(200 to "GET /again ", get("http://127.0.0.1:${origin.port}/again"))
+            withTimeout(10_000) { while (tunnelBlocks() != 1) kotlinx.coroutines.delay(100) }
+        } finally {
+            proxy.close()
+            val left = runCatching { tunnelBlocks() }
+            origin.close()
+            host.endSession(sessionId)
+            assertEquals(0, left.getOrThrow())
+        }
+    }
 }

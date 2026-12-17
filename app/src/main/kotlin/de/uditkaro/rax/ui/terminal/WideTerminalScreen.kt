@@ -64,6 +64,7 @@ import de.uditkaro.rax.activeTheme
 import de.uditkaro.rax.data.Settings
 import de.uditkaro.rax.theme.Rax
 import de.uditkaro.rax.theme.RexTheme
+import de.uditkaro.rax.ui.Screen
 import de.uditkaro.rax.ui.SystemActions
 import de.uditkaro.rax.ui.tailnet.rememberTailnetSignIn
 import io.github.xchacha20_poly1305.libghostty.compose.GhosttyJumpToBottomButton
@@ -90,6 +91,7 @@ fun WideTerminalScreen(
     actions: Boolean,
     onActions: (Boolean) -> Unit,
     onBack: () -> Unit,
+    open: (Screen) -> Unit,
 ) {
     val settings by graph.settings.collectAsStateWithLifecycle()
     val themes by graph.themes.collectAsStateWithLifecycle()
@@ -98,7 +100,7 @@ fun WideTerminalScreen(
     val panes by vm.panes.collectAsStateWithLifecycle()
     val tabPanes by vm.tabPanes.collectAsStateWithLifecycle()
     val working by vm.working.collectAsStateWithLifecycle()
-    val sending by vm.sending.collectAsStateWithLifecycle()
+    val transfer by vm.transfer.collectAsStateWithLifecycle()
     val signIn = rememberTailnetSignIn(graph)
     val s = settings ?: return
     val theme = activeTheme(s, themes ?: return)
@@ -209,7 +211,7 @@ fun WideTerminalScreen(
                         bottomInset = bottomInset,
                         covered = { covered() - (height - box.bottom) - edge - lift() },
                         showImeOnTap = !textBox,
-                        sending = sending,
+                        transfer = transfer,
                         onFocus = { has ->
                             if (has) {
                                 focused = box.id
@@ -226,6 +228,7 @@ fun WideTerminalScreen(
                             }
                         },
                         onBack = onBack,
+                        open = open,
                         modifier = Modifier.placed(box, lift),
                     )
                 }
@@ -294,10 +297,11 @@ private fun PaneBlock(
     bottomInset: Dp,
     covered: () -> Int,
     showImeOnTap: Boolean,
-    sending: Sending?,
+    transfer: Transfer?,
     onFocus: (Boolean) -> Unit,
     onAction: (PaneAction) -> Unit,
     onBack: () -> Unit,
+    open: (Screen) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = Rax.colors
@@ -352,7 +356,7 @@ private fun PaneBlock(
                 )
             }
             // The side padding keeps the pill clear of the jump to bottom button.
-            if (keys) SendingPill(sending, vm::stopSending, Modifier.align(Alignment.BottomCenter).padding(horizontal = 72.dp, vertical = 12.dp))
+            if (keys) TransferPill(transfer, vm::stopTransfers, Modifier.align(Alignment.BottomCenter).padding(horizontal = 72.dp, vertical = 12.dp))
             PaneOverlay(
                 // The pane can be ready before its font has loaded.
                 view = if (font == null && view.takesInput) PaneView.Loading(false, 0) else view,
@@ -364,7 +368,7 @@ private fun PaneBlock(
             )
         }
     }
-    TerminalDialogs(state)
+    TerminalDialogs(vm, state, open)
 }
 
 /**

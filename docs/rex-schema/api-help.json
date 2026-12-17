@@ -1,6 +1,154 @@
 {
   "block_types": [
     {
+      "creator": "com.superlogical.fs",
+      "flavors": [
+        "com.superlogical.fs.fs"
+      ],
+      "methods": [
+        {
+          "args_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "paths": {
+                "description": "The files and directories to send. Each is absolute, or starts with ~ for the home directory, or is relative to the block's working directory, and may be a pattern with *, ? and [...] as Go's filepath.Match reads them. On Windows, a path that starts with a single slash or backslash is read the way Windows reads it. /C:/x means C:\\x, so the path from a file:///C:/x URL can be sent unchanged, and \\x means x at the top of the working directory's drive. Percent escapes such as %20 are not decoded. A path or pattern that matches nothing fails the request. Each match becomes one top-level entry of the tar, named after the last part of its path.",
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "null",
+                  "array"
+                ]
+              },
+              "recursive": {
+                "description": "Send directories, with everything in them. Without it a directory among the matches fails the request.",
+                "type": "boolean"
+              },
+              "ref": {
+                "description": "The ref for the download's data stream: download: followed by a UUID the client chooses, in canonical form.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "ref",
+              "paths"
+            ],
+            "type": "object"
+          },
+          "description": "Find files and directories to send to the client as a tar, and return the ticket for the rex.data.bytes.v1 stream that carries it. The block writes the tar and ends its output; the stream ends with ok once all of it is sent.",
+          "invoke": {
+            "method": "com.superlogical.fs.download_begin"
+          },
+          "name": "download_begin",
+          "output_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "entries": {
+                "description": "How many files, directories and symbolic links the tar will hold in all.",
+                "type": "integer"
+              },
+              "expires_in_ms": {
+                "description": "How long the ticket stays valid after the server issues it, in milliseconds. A download whose stream has not arrived by then is given up.",
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "roots": {
+                "description": "How many top-level entries the tar will hold.",
+                "type": "integer"
+              },
+              "size": {
+                "description": "How many bytes of file content the tar will hold.",
+                "type": "integer"
+              },
+              "ticket": {
+                "description": "The single-use ticket for the download's data stream.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "ticket",
+              "expires_in_ms",
+              "roots",
+              "entries",
+              "size"
+            ],
+            "type": "object"
+          },
+          "validation_notes": [
+            "Call it as `com.superlogical.fs.download_begin` with `session_id`, `block_id`, and this method's own arguments under `args`."
+          ]
+        },
+        {
+          "args_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "entries": {
+                "description": "How many files, directories and symbolic links the tar will hold in all, top-level entries included.",
+                "type": "integer"
+              },
+              "path": {
+                "description": "Where the files go. If it is an existing directory, each top-level entry of the tar goes inside it. Otherwise the directory that would hold it must exist, the tar must have exactly one top-level entry, and that entry takes this name, replacing a file already there. A trailing separator says it must be a directory. Absolute, or starting with ~ for the home directory, or relative to the block's working directory. Empty means the working directory. On Windows, a path that starts with a single slash or backslash is read the way Windows reads it. /C:/x means C:\\x, so the path from a file:///C:/x URL can be sent unchanged, and \\x means x at the top of the working directory's drive. Percent escapes such as %20 are not decoded.",
+                "type": "string"
+              },
+              "ref": {
+                "description": "The ref for the upload's data stream: upload: followed by a UUID the client chooses, in canonical form.",
+                "type": "string"
+              },
+              "roots": {
+                "description": "How many top-level entries the tar will hold. At least 1.",
+                "type": "integer"
+              },
+              "size": {
+                "description": "How many bytes of file content the tar will hold. The upload is refused if the destination's filesystem has too little room for them.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ref",
+              "roots",
+              "entries",
+              "size"
+            ],
+            "type": "object"
+          },
+          "description": "Prepare to receive files and directories from the client as a tar, and return the ticket for the rex.data.bytes.v1 stream that carries it. The client writes the tar and ends its input; the stream ends with ok once every file is in place.",
+          "invoke": {
+            "method": "com.superlogical.fs.upload_begin"
+          },
+          "name": "upload_begin",
+          "output_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "expires_in_ms": {
+                "description": "How long the ticket stays valid after the server issues it, in milliseconds. An upload whose stream has not arrived by then is given up.",
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "path": {
+                "description": "The absolute path of the destination, for showing to people.",
+                "type": "string"
+              },
+              "ticket": {
+                "description": "The single-use ticket for the upload's data stream.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "ticket",
+              "expires_in_ms",
+              "path"
+            ],
+            "type": "object"
+          },
+          "validation_notes": [
+            "Call it as `com.superlogical.fs.upload_begin` with `session_id`, `block_id`, and this method's own arguments under `args`."
+          ]
+        }
+      ]
+    },
+    {
       "creator": "com.superlogical.onboarding",
       "flavors": [
         "com.superlogical.onboarding.onboarding"
@@ -234,6 +382,84 @@
           "args_schema": {
             "additionalProperties": false,
             "properties": {
+              "if_none_match": {
+                "description": "The version of the copy the client already has, from an earlier result for the same path. If the file still has it, the result has not_modified and no ticket.",
+                "type": "string"
+              },
+              "path": {
+                "description": "The file to download. A relative path is relative to the working directory of the terminal's foreground process, and a leading ~ is the home directory. On Windows, /C:/x names C:\\x, so the path of a file:///C:/x URL can be sent as it is, and any other path that starts with a single slash or backslash, such as \\x, is on the drive of the working directory. Percent escapes are not decoded.",
+                "type": "string"
+              },
+              "ref": {
+                "description": "The data reference for the file's stream: download: followed by a new UUID in lower-case canonical form, which the client chooses.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "ref",
+              "path"
+            ],
+            "type": "object"
+          },
+          "description": "Open a file on the terminal's machine for download, and get a ticket for the rex.data.bytes.v1 data stream that carries its bytes from the terminal. A relative path is relative to the working directory of the terminal's foreground process. On Windows, the path of a file URL such as /C:/x is accepted as well. Only regular files can be downloaded.",
+          "invoke": {
+            "method": "com.superlogical.terminal.download_begin"
+          },
+          "name": "download_begin",
+          "output_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "expires_in_ms": {
+                "description": "How long the ticket stays valid after the server issues it, in milliseconds. Left out with not_modified.",
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "modified_at": {
+                "description": "The file's modification time when it was opened, as an RFC 3339 timestamp. Programs can set it to anything, so use version to tell whether the file changed.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The file's name: the last element of path.",
+                "type": "string"
+              },
+              "not_modified": {
+                "description": "The file still has the version named in if_none_match, so the client's copy is current. There is no ticket and nothing to download.",
+                "type": "boolean"
+              },
+              "path": {
+                "description": "The absolute path of the file, with symlinks left as they are.",
+                "type": "string"
+              },
+              "size": {
+                "description": "The file's size in bytes when it was opened, for showing progress only. The stream may carry more or fewer bytes if the file changes.",
+                "type": "integer"
+              },
+              "ticket": {
+                "description": "A single-use ticket to send in the HELLO message that opens the data connection. Only a data connection from the same user can use it. Left out with not_modified.",
+                "type": "string"
+              },
+              "version": {
+                "description": "An opaque string that changes whenever the file's contents may have, for caching. The same path with the same version has the same contents. Left out when the file changed within the last second, or when the server can't tell, and then the download must not be cached.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "name",
+              "size",
+              "modified_at"
+            ],
+            "type": "object"
+          },
+          "validation_notes": [
+            "Call it as `com.superlogical.terminal.download_begin` with `session_id`, `block_id`, and this method's own arguments under `args`."
+          ]
+        },
+        {
+          "args_schema": {
+            "additionalProperties": false,
+            "properties": {
               "extra_charsets": {
                 "description": "Include the selected character sets. Only used with the vt format.",
                 "type": "boolean"
@@ -386,7 +612,7 @@
                 "type": "integer"
               },
               "path": {
-                "description": "The directory to list: an absolute path, ~ or a path under ~/ for the home directory, or a path relative to the working directory of the terminal's foreground process. Empty lists that working directory.",
+                "description": "The directory to list: an absolute path, ~ or a path under ~/ for the home directory, or a path relative to the working directory of the terminal's foreground process. Empty lists that working directory. On Windows, /C:/x names C:\\x, so the path of a file:///C:/x URL can be sent as it is, and any other path that starts with a single slash or backslash, such as \\x, is on the drive of the working directory. Percent escapes are not decoded.",
                 "type": "string"
               },
               "prefix": {
@@ -396,7 +622,7 @@
             },
             "type": "object"
           },
-          "description": "List the subdirectories of a directory, and optionally its files. A relative path or ~ is resolved the way a program in the terminal would resolve it.",
+          "description": "List the subdirectories of a directory, and optionally its files. A relative path or ~ is resolved the way a program in the terminal would resolve it. On Windows, the path of a file URL such as /C:/x is accepted as well.",
           "invoke": {
             "method": "com.superlogical.terminal.list_dir"
           },
@@ -528,6 +754,134 @@
           },
           "validation_notes": [
             "Call it as `com.superlogical.terminal.modes` with `session_id`, `block_id`, and this method's own arguments under `args`."
+          ]
+        },
+        {
+          "args_schema": {
+            "additionalProperties": false,
+            "type": "object"
+          },
+          "description": "List the TCP ports that programs in the terminal are listening on, such as a development server's, with each port's address and the process that holds it. status is 'partial' when some processes couldn't be looked at, so a port missing from a partial reply may still be open. A truncated reply has an id, and blob_read with that id returns the whole list. It doesn't wake an idle terminal. To follow changes, call it once and then follow the ports_changed event.",
+          "invoke": {
+            "method": "com.superlogical.terminal.ports"
+          },
+          "name": "ports",
+          "output_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "description": "Set only when truncated is true. Names a stored copy of the whole reply, from the same scan. Read it with blob_read from offset 0 until eof, and decode the text as a ports reply. The server keeps it for a few minutes. Left out if the server couldn't store the copy.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ports": {
+                "description": "The ports that programs in the terminal listen on, sorted by port and then by address, with one entry for each protocol, address and port. An empty array when nothing is listening.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "address": {
+                      "description": "The address the socket is bound to, as an IP literal with no brackets, such as 127.0.0.1, ::1, 0.0.0.0, or ::. An IPv4 address mapped into IPv6 is given as plain IPv4. An IPv6 link-local address keeps its zone, an interface index, as in fe80::1%1.",
+                      "type": "string"
+                    },
+                    "first_seen_at": {
+                      "description": "When the server first saw this address and port held by this process in this terminal, as an RFC 3339 timestamp. The server looks in the background, every second while there is output or input in any terminal and every 5 minutes at most while nothing happens, and also when asked, so this can be minutes after the port opened. It changes if the port closes and opens again or another process holds it.",
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "pid": {
+                      "description": "The ID of the process that holds the socket, or the first started of several that share it. The process is described by the entry in processes with the same pid. Left out when the server can't tell which process holds the socket, such as a server started with sudo, and the reply is then partial.",
+                      "type": "integer"
+                    },
+                    "port": {
+                      "description": "The port number.",
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "protocol": {
+                      "description": "The transport protocol, 'tcp' today. Skip an entry whose protocol you don't know.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "port",
+                    "address",
+                    "protocol",
+                    "first_seen_at"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "processes": {
+                "description": "The processes that hold the ports, sorted by pid, with one entry for each, described as the process method describes them. A pid in ports with no entry here is a process the server couldn't describe. Each is described when its first port is found, so fields such as cwd show their value from then.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "argv0": {
+                      "description": "The first argument as the process shows it now, such as -zsh for a login shell, cut to 256 bytes. Rex never returns the other arguments, because they can hold secrets.",
+                      "type": "string"
+                    },
+                    "cwd": {
+                      "description": "The process's working directory, as an absolute path. Left out if it can't be read, as for another user's process.",
+                      "type": "string"
+                    },
+                    "invoked_path": {
+                      "description": "The absolute path the executable was started through, before symlinks were resolved, such as a link in a bin directory. Present only when Rex can confirm it leads to the same file as path.",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "The file name of the executable, such as zsh. When path is left out, the system's own name for the process, which Linux limits to 15 bytes. To label a process, use the first of script, argv0, and name that is present.",
+                      "type": "string"
+                    },
+                    "path": {
+                      "description": "The absolute path of the executable, with symlinks resolved. Left out if it can't be read, as for another user's process on Linux.",
+                      "type": "string"
+                    },
+                    "pid": {
+                      "description": "The process ID.",
+                      "type": "integer"
+                    },
+                    "script": {
+                      "description": "For an interpreter such as node or python, the absolute path of the script it is running, as the user named it. Left out for other programs.",
+                      "type": "string"
+                    },
+                    "user": {
+                      "description": "The name of the account the process runs as. Left out if it can't be looked up.",
+                      "type": "string"
+                    },
+                    "user_id": {
+                      "description": "The user ID the process runs as on Unix, which shows when a command runs as another user, such as with sudo. Zero on Windows.",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "pid",
+                    "user_id",
+                    "name"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "status": {
+                "description": "How complete ports is: 'ok' if every process in the terminal was looked at, 'partial' if some could not be, so ports may be missing some, or 'unsupported' if this server cannot list ports for this terminal. Treat any other value as 'partial'.",
+                "type": "string"
+              },
+              "truncated": {
+                "description": "True if entries were left out from the end of ports so that the reply fits in one message. processes then describes only the processes that the remaining entries name. Left out when false.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "status",
+              "ports",
+              "processes"
+            ],
+            "type": "object"
+          },
+          "validation_notes": [
+            "Call it as `com.superlogical.terminal.ports` with `session_id`, `block_id`, and this method's own arguments under `args`."
           ]
         },
         {
@@ -732,6 +1086,118 @@
           },
           "validation_notes": [
             "Call it as `com.superlogical.terminal.process` with `session_id`, `block_id`, and this method's own arguments under `args`."
+          ]
+        },
+        {
+          "args_schema": {
+            "additionalProperties": false,
+            "type": "object"
+          },
+          "description": "List the commands that programs in the terminal reported with OSC 7577 for starting them again after a restart. The record a restart would use is marked chosen. A trusted record also lists the environment variables a restart would set. Commands and variables can hold secrets, such as a token passed as a flag. It doesn't wake an idle terminal. To follow changes, call it once and then follow the program_resume_changed event.",
+          "invoke": {
+            "method": "com.superlogical.terminal.program_resume_records"
+          },
+          "name": "program_resume_records",
+          "output_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "records": {
+                "description": "The terminal's records, newest report first. An empty array when it has none, including when the terminal doesn't support Program Resume.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "chosen": {
+                      "description": "True for the one record a restart of the terminal would resume. Left out for the others.",
+                      "type": "boolean"
+                    },
+                    "command": {
+                      "description": "The command that starts the program again, as a list of arguments that begins with the program. For a trusted record, it is the command a restart would run, which Rex builds from the rule and the command line the process was started with. Otherwise it is the reported command, or only the program's name for a detected record. It can hold a secret, such as a token passed as a flag, so don't log it.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "cwd": {
+                      "description": "The directory to run the command in. Left out when it isn't known, and the program then starts where a new shell would.",
+                      "type": "string"
+                    },
+                    "env": {
+                      "description": "The environment variables a restart would set for command, as NAME=value entries sorted by name. Set only for a trusted record, and left out when there are none. Rex reads them from the environment the process was started with, and the trust rule decides which of them come back. A value can hold a secret, so don't log it.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "owner": {
+                      "additionalProperties": false,
+                      "description": "The process the record belongs to. name is empty if the process exited before the server read its name.",
+                      "properties": {
+                        "name": {
+                          "description": "The process's name, found the same way as name in the result of process. Compare it as well as pid, because the system reuses process IDs.",
+                          "type": "string"
+                        },
+                        "pid": {
+                          "description": "The process ID.",
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "pid",
+                        "name"
+                      ],
+                      "type": "object"
+                    },
+                    "program": {
+                      "description": "The last element of the command's program, such as claude. Show it to name the record.",
+                      "type": "string"
+                    },
+                    "reported_at": {
+                      "description": "The time the report gave, as an RFC 3339 timestamp. For a detected record, the time the terminal detected the program.",
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "reported_command": {
+                      "description": "The command from the report, when it differs from command. Left out when they are the same. It can hold a secret, so don't log it.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "rule": {
+                      "description": "The name of the rule that trusts the record, such as claude. Set only when trusted is true.",
+                      "type": "string"
+                    },
+                    "source": {
+                      "description": "Where the record came from. Left out when the program reported the record itself. 'detected': the program never reported, and a trust rule with detect set named it while it ran in the terminal's foreground. Rex built the command from the command line the program was started with. Treat a value you don't know as a record that no report set, and show it like any other.",
+                      "type": "string"
+                    },
+                    "trusted": {
+                      "description": "True if Rex would run the command without asking the user first, because a trust rule names the start of it. Left out for a record that isn't trusted.",
+                      "type": "boolean"
+                    },
+                    "untrusted_reason": {
+                      "description": "Why Rex doesn't trust the record. 'wrapped': its process runs under a program, such as bwrap, that running the command alone would leave out. 'no_rule': no trust rule names the command. 'program_differs': its process isn't the program the command starts. 'flag_not_listed': its process was started with a flag the rule doesn't list. 'flag_value': a flag's values don't fit the rule. 'word_excepted': its process was started with a subcommand, such as run in crush run, that the rule lists in except because it means there is no interactive session. 'flags_differ': the command goes on after the part the rule names, and the rule allows nothing there. 'extra_argument': a detected program's command line has an argument that the rule doesn't name. 'dir_not_allowed': the command would start outside the directories the rule allows. 'launch_unreadable': the server couldn't read its process's command line. 'config_incomplete': init.lua failed before it finished loading, so nothing is trusted. Treat a value you don't know as not trusted, for a reason you can't name. Left out when there is no reason to give.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "owner",
+                    "program",
+                    "reported_at",
+                    "command"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "records"
+            ],
+            "type": "object"
+          },
+          "validation_notes": [
+            "Call it as `com.superlogical.terminal.program_resume_records` with `session_id`, `block_id`, and this method's own arguments under `args`."
           ]
         },
         {
@@ -1258,6 +1724,75 @@
           ]
         }
       ]
+    },
+    {
+      "creator": "com.superlogical.tunnel",
+      "flavors": [
+        "com.superlogical.tunnel.dial",
+        "com.superlogical.tunnel.listen"
+      ],
+      "methods": [
+        {
+          "args_schema": {
+            "additionalProperties": false,
+            "type": "object"
+          },
+          "description": "Return what the tunnel forwards and how many connections it is relaying.",
+          "invoke": {
+            "method": "com.superlogical.tunnel.info"
+          },
+          "name": "info",
+          "output_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "address": {
+                "description": "For a listen tunnel, the IP address and port it listens on, including the port it picked if it was asked for port 0, or the absolute path of the Unix socket it listens on. A path starts with a slash, which an IP address and port never do. Left out for a dial tunnel.",
+                "type": "string"
+              },
+              "client_address": {
+                "description": "For a dial tunnel, where the owner said it listens, if it said. Left out for a listen tunnel.",
+                "type": "string"
+              },
+              "client_target": {
+                "description": "For a listen tunnel, where the owner said it connects to, if it said. Left out for a dial tunnel.",
+                "type": "string"
+              },
+              "connections": {
+                "description": "How many connections the tunnel is relaying now.",
+                "type": "integer"
+              },
+              "flavor": {
+                "description": "How the tunnel runs: dial or listen.",
+                "type": "string"
+              },
+              "last_owner": {
+                "description": "The client that owned the tunnel most recently. It stays set after the tunnel loses its owner, as it does as soon as the owner's connection drops, so it can be the owner of a tunnel that has none now. Left out if the tunnel has had no owner since it was created or restored.",
+                "type": "string"
+              },
+              "requested_path": {
+                "description": "For a tunnel on a Unix socket, the path option it was created with, exactly as it was sent. target or address holds the path the server resolved it to, which differs for a path that started with ~/. Left out for a tunnel on a TCP address.",
+                "type": "string"
+              },
+              "ssh_agent": {
+                "description": "True for a listen tunnel that is the SSH agent of the terminals in its session. address holds the Unix socket the server chose for it. Left out otherwise.",
+                "type": "boolean"
+              },
+              "target": {
+                "description": "For a dial tunnel, the host and port it connects to, or the absolute path of the Unix socket it connects to. A path starts with a slash, which a host and port never do. Left out for a listen tunnel.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "flavor",
+              "connections"
+            ],
+            "type": "object"
+          },
+          "validation_notes": [
+            "Call it as `com.superlogical.tunnel.info` with `session_id`, `block_id`, and this method's own arguments under `args`."
+          ]
+        }
+      ]
     }
   ],
   "http": {
@@ -1284,6 +1819,10 @@
           "session_id": {
             "description": "The session that holds the block.",
             "type": "string"
+          },
+          "undoable": {
+            "description": "If true, hold the block for about a minute so that the calling client can bring it back with client.undo_close. Send it when a person closed the block. It only has an effect for a client attached to the session, and for a block that is in a window and has started.",
+            "type": "boolean"
           },
           "window_id": {
             "description": "The window whose focused block to close. It doesn't have to be the active window. Send this or block_id, not both.",
@@ -1323,6 +1862,7 @@
       "validation_notes": [
         "Send exactly one of `block_id` and `window_id`. If you send both, or neither, the call fails with `bad_request`.",
         "The server sends `block_closed` when the block closes. If it was the last block in its window, the window closes too and the server sends `window_closed`.",
+        "If `undoable` is true and the caller is a client attached to the session, the server instead keeps the block running, out of every window, for about a minute, so that `client.undo_close` can put it back. The view changes at once, and `block_closed` arrives only once the block is freed. A block that is in no window, or is still starting, closes at once all the same.",
         "If `keep_last` is true and the block is the only one left in its window, counting blocks in floating layers, the call fails with `bad_request` and closes nothing.",
         "If the block's creator is still placing it, the call returns at once and the block closes when placement finishes.",
         "On one connection, `block.close` waits for earlier requests that can change focus, such as `session.new_split` and `session.focus_block`, to finish. A close by `window_id` therefore closes the block those requests left focused.",
@@ -1845,7 +2385,7 @@
                     "type": "string"
                   },
                   "name": {
-                    "description": "The program's name, such as Rex.app or rex.",
+                    "description": "The program's name, such as Rex.app or rex. If it is longer than 256 bytes, the server keeps only the first 256.",
                     "type": "string"
                   },
                   "platform": {
@@ -1853,7 +2393,7 @@
                     "type": "string"
                   },
                   "version": {
-                    "description": "The program's version, as the program prints it, such as 1.6.0.",
+                    "description": "The program's version, as the program prints it, such as 1.6.0. If it is longer than 256 bytes, the server keeps only the first 256.",
                     "type": "string"
                   }
                 },
@@ -1875,7 +2415,7 @@
                     ]
                   },
                   "kind": {
-                    "description": "How the server identified the client: 'peer' (Unix socket credentials), 'windows_peer' (named pipe credentials), 'tailscale' (a Tailscale login), or 'anonymous' (not identified). Show a kind you don't know by its name.",
+                    "description": "How the server identified the client: 'peer' (Unix socket credentials), 'windows_peer' (named pipe credentials), 'tailscale' (a Tailscale login), 'paired_device' (a paired device), or 'anonymous' (not identified). Show a kind you don't know by its name.",
                     "type": "string"
                   },
                   "login_name": {
@@ -1922,7 +2462,7 @@
                     ]
                   },
                   "transport": {
-                    "description": "How the client first reached Rex: 'unix', 'named_pipe', 'tcp', or 'tailscale'. A login server passes it on unchanged.",
+                    "description": "How the client first reached Rex: 'unix', 'named_pipe', 'tcp', 'tailscale', or 'pairing'. A login server passes it on unchanged. Show a transport you don't know by its name.",
                     "type": "string"
                   },
                   "uid": {
@@ -2848,7 +3388,7 @@
                       "type": "string"
                     },
                     "name": {
-                      "description": "The program's name, such as Rex.app or rex.",
+                      "description": "The program's name, such as Rex.app or rex. If it is longer than 256 bytes, the server keeps only the first 256.",
                       "type": "string"
                     },
                     "platform": {
@@ -2856,7 +3396,7 @@
                       "type": "string"
                     },
                     "version": {
-                      "description": "The program's version, as the program prints it, such as 1.6.0.",
+                      "description": "The program's version, as the program prints it, such as 1.6.0. If it is longer than 256 bytes, the server keeps only the first 256.",
                       "type": "string"
                     }
                   },
@@ -2878,7 +3418,7 @@
                       ]
                     },
                     "kind": {
-                      "description": "How the server identified the client: 'peer' (Unix socket credentials), 'windows_peer' (named pipe credentials), 'tailscale' (a Tailscale login), or 'anonymous' (not identified). Show a kind you don't know by its name.",
+                      "description": "How the server identified the client: 'peer' (Unix socket credentials), 'windows_peer' (named pipe credentials), 'tailscale' (a Tailscale login), 'paired_device' (a paired device), or 'anonymous' (not identified). Show a kind you don't know by its name.",
                       "type": "string"
                     },
                     "login_name": {
@@ -2925,7 +3465,7 @@
                       ]
                     },
                     "transport": {
-                      "description": "How the client first reached Rex: 'unix', 'named_pipe', 'tcp', or 'tailscale'. A login server passes it on unchanged.",
+                      "description": "How the client first reached Rex: 'unix', 'named_pipe', 'tcp', 'tailscale', or 'pairing'. A login server passes it on unchanged. Show a transport you don't know by its name.",
                       "type": "string"
                     },
                     "uid": {
@@ -2992,7 +3532,7 @@
         "additionalProperties": false,
         "properties": {
           "action": {
-            "description": "The name of an action the client declared, such as pane.split. client.inspect lists them.",
+            "description": "The name of an action the client declared, such as pane.split. client.inspect lists them. At most 256 bytes.",
             "type": "string"
           },
           "args": {
@@ -3052,7 +3592,7 @@
         "The server tells the named client which client asked, based on the connection the request arrived on, so a client can't claim to be another.",
         "The connection doesn't need to be attached to `session_id`, because the server only passes it on to the client.",
         "Requests to one client wait in line, and the client answers them one at a time in the order they arrived. `timeout_ms` counts from when a request reaches the front of the line.",
-        "A request without `client_id` or `action`, with a negative `timeout_ms`, or with `args` that aren't an object or don't match the action's schema fails with `bad_request`. If `client_id` names no connected client, the call fails with `not_found`.",
+        "A request without `client_id` or `action`, with an `action` longer than 256 bytes, with a negative `timeout_ms`, or with `args` that aren't an object or don't match the action's schema fails with `bad_request`. If `client_id` names no connected client, the call fails with `not_found`.",
         "If the client has listed its actions and `action` isn't one of them, the call fails with `not_supported`. A client that listed none is asked anyway, and it may answer `not_supported` itself.",
         "A client that declines answers `refused`, and the call fails with that code and a message that says why.",
         "If the client is reconnecting, already has 16 requests waiting for it, or disconnects while the request waits, the call fails with `client_unavailable`.",
@@ -3061,7 +3601,7 @@
       ]
     },
     {
-      "description": "Answer a client_call_requested or client_perform_requested event.",
+      "description": "Answer a client_call_requested, client_perform_requested, or client_prompt_requested event.",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
@@ -3071,14 +3611,14 @@
           },
           "error": {
             "additionalProperties": false,
-            "description": "Why the call failed or the action wasn't performed. Set this or result, not both.",
+            "description": "Why the call failed, the action wasn't performed, or the prompt couldn't be shown. Set this or result, not both.",
             "properties": {
               "code": {
                 "description": "The kind of failure, as an error code such as not_found, refused, or internal.",
                 "type": "string"
               },
               "message": {
-                "description": "What went wrong, written for people.",
+                "description": "What went wrong, written for people. In client.reply, a message longer than 4096 bytes is shortened and ends with an ellipsis.",
                 "type": "string"
               }
             },
@@ -3092,7 +3632,7 @@
             ]
           },
           "result": {
-            "description": "The call's result, or what the action returned. Use null if there is none. Set this or error, not both."
+            "description": "The call's result, what the action returned, or the prompt's answer. For a call or action with no output, use null. For a prompt, send a prompt result: text, ids, or cancelled. Set this or error, not both."
           }
         },
         "required": [
@@ -3113,9 +3653,12 @@
       "validation_notes": [
         "A `client_call_requested` event asks this client to make one call on another server, for a `client.action` request that is still running. Reply to every one, even when the call fails. Send the event's `call_id`, on the connection that received the event.",
         "A `client_perform_requested` event asks this client to perform one of its own actions for another client's `client.perform` request. Reply the same way. `result` is what the action returned, or `null`.",
+        "A `client_prompt_requested` event asks this client to put a question to the person using it, for an action that called `rex.ui`. Reply once the person answers, with `result` set to `{\"text\": \"...\"}` for typed text, `{\"ids\": [\"...\"]}` for chosen items, or `{\"cancelled\": true}` if they closed the prompt. A result the prompt doesn't accept, such as an ID it didn't offer, fails with `bad_request` and leaves the prompt waiting. If you can't show the prompt, set `error.code` to `not_supported`.",
+        "The server sends a prompt to every connected app that can show it, so the same prompt may be open on several devices. The first answer ends it on all of them, and so does a cancel. Every other app then receives a `client_prompt_ended` event with its own `call_id`. Close the prompt whatever the event's `reason` is. A reply after that fails with `not_found`.",
         "A reply that sets both `result` and `error`, or neither, fails with `bad_request`. For a call with no result, send `\"result\": null`.",
         "For a call that failed, use the code and message the other server returned, or explain why you couldn't make the call. The waiting action sees only the message.",
         "For an action you didn't perform, set `error.code` to `not_supported`, `refused`, or `internal`. The client that sent `client.perform` gets that code unchanged. An empty code is sent as `internal`.",
+        "If `error.message` is longer than 4096 bytes, the server shortens it and ends it with an ellipsis (…). The reply is still accepted.",
         "A reply runs as soon as it arrives. It doesn't wait behind this connection's earlier `client.key` and `client.action` requests, because a `client.action` request that is waiting for the reply holds that line.",
         "A `call_id` that nothing is waiting for fails with `not_found`. That includes a call that was already answered and one that timed out."
       ]
@@ -3152,7 +3695,7 @@
         "Labels don't have to be unique. Two clients with the same label are told apart by their IDs.",
         "Labels are for people to read. The server never uses one to decide what a client may do.",
         "When the label changes, the server sends a `client_changed` event to connections that called `session.attach_all` with `event_scope` set to `all`.",
-        "A client can also send a label when it connects, in the `client` field of its `hello` message. The same rules apply, but the server fixes the label instead of failing: it cuts a label longer than 64 bytes down to size and drops one that is otherwise invalid."
+        "A client can also send a label when it connects, in the `client` field of its `hello` message. The same rules apply, but the server fixes the label instead of failing: it cuts a label longer than 64 bytes down to size and drops one that is otherwise invalid. It also shortens a `name` or `version` that is longer than 256 bytes."
       ]
     },
     {
@@ -3268,6 +3811,47 @@
       ]
     },
     {
+      "description": "Reopen what this client closed most recently, a pane, a window, or a session, if it can still be undone.",
+      "input_schema": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "invoke": {
+        "method": "client.undo_close"
+      },
+      "name": "client.undo_close",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "block_id": {
+            "description": "The reopened block, or the focused block of the reopened window. For a session that came back, it is the focused block of its active window. Left out if that window has no focused block.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "The session that holds what came back, or the session that came back. It may not be the session the client is showing.",
+            "type": "string"
+          },
+          "window_id": {
+            "description": "The window that holds the reopened block, or the reopened window. It is that session's active window. For a session that came back, it is the session's active window, and is left out if the session has none.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "request_example": "{}",
+      "response_example": "{}",
+      "validation_notes": [
+        "The call reopens the caller's newest close that can still be undone, in whichever session it was. Each client has one history of closes for the whole server, and calling again reopens the one before. There is no redo.",
+        "A close can be undone only if it asked to be, with `undoable` set to true. `block.close`, `session.close_window`, and `session.destroy` take it. Send it when a person closed something. A close without it can't be undone.",
+        "When an attached client closes a block with `block.close`, or a window with `session.close_window`, and sends `undoable`, the server keeps the blocks running, out of every window, for about a minute, and sends `block_closed` only once it frees a block. Leaving the session frees the client's held blocks there at once.",
+        "When an attached client destroys a session with `session.destroy`, and sends `undoable`, the server keeps the whole session, hidden, for about a minute. Undoing that brings the session back at its place in the session list, with the same ID, as it was. A `session_created` event announces it, and a `session_moved` event follows unless it is last. No client is attached to it, the caller included, and its blocks have no owner: attach to it as to a new session. The closes the caller could have undone in the session before it destroyed it are still its to undo, by calling again. Another client's are freed.",
+        "The blocks come back where they were, with the same block, split, layer, and window IDs, owned by the caller. A closed window comes back at its place in the window order.",
+        "Focus moves to what came back, for every client attached to the session. A reopened block becomes its window's focused block, its window becomes the active window, and a zoom on another block there ends. A reopened window becomes the active window, with the focus and zoom it had. A session comes back with the active window and focus it was destroyed with. The answer names the session, window, and block, so the client can show them, and the place becomes the newest in the caller's focus history.",
+        "The close ended the blocks' data streams with `block_closed`. Open them again.",
+        "If there is nothing left to reopen, the call fails with `not_found`. A request that includes `client_id` fails with `bad_request`."
+      ]
+    },
+    {
       "description": "Get a one-time ticket for opening a data connection to a block. A data connection streams a block's content as it changes, such as a terminal's output.",
       "input_schema": {
         "additionalProperties": false,
@@ -3331,6 +3915,70 @@
         "If `subprotocol` is left out, the block checks the subprotocol after the handshake and closes the data connection with status 1008 if it doesn't support it.",
         "The call fails with `bad_request` if `data_ref_id` or `subprotocol` is malformed, and with `not_found` if the block isn't in the session or has no data to offer."
       ]
+    },
+    {
+      "description": "Step back through the focus changes the calling principal made.",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "description": "The cursor from an earlier result, to keep stepping back from where that call stopped. Leave it out to start from where focus is now.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "not_session_id": {
+            "description": "Only go back to a block in another session than this one.",
+            "type": "string"
+          },
+          "not_window_id": {
+            "description": "Only go back to a block in another window than this one.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "Only go back to a block in this session. The client must be attached to it.",
+            "type": "string"
+          },
+          "window_id": {
+            "description": "Only go back to a block in this window.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "invoke": {
+        "method": "focus_history.reverse"
+      },
+      "name": "focus_history.reverse",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "block_id": {
+            "description": "The block focus moved to.",
+            "type": "string"
+          },
+          "cursor": {
+            "description": "Pass this as cursor in the next call to keep stepping back.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reversed": {
+            "description": "Whether the call moved focus. False means no place the request allows was left to go back to, and the other fields are left out.",
+            "type": "boolean"
+          },
+          "session_id": {
+            "description": "The session that holds the block focus moved to. It may not be the session the client is showing.",
+            "type": "string"
+          },
+          "window_id": {
+            "description": "The window that holds the block focus moved to. It is that session's active window.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reversed"
+        ],
+        "type": "object"
+      }
     },
     {
       "description": "Describe every method the server provides, including block methods.",
@@ -3889,7 +4537,614 @@
       ]
     },
     {
-      "description": "Get the server's identity, session count, configuration, and Tailscale status.",
+      "description": "Stop new devices from asking to pair. Paired devices stay paired.",
+      "input_schema": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "invoke": {
+        "method": "server.pairing.close"
+      },
+      "local": true,
+      "name": "server.pairing.close",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "pairing": {
+            "additionalProperties": false,
+            "description": "The pairing status after the call.",
+            "properties": {
+              "devices": {
+                "description": "The paired devices, oldest first. Left out when there are none.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "connected": {
+                      "description": "True while the device has a connection to the server open. Left out when it has none.",
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "description": "Identifies the device, such as nodekey:7a10…. Pass it to server.pairing.remove.",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "What the device called itself when it paired, such as Jack's iPhone. Left out when the device gave none.",
+                      "type": "string"
+                    },
+                    "paired_at": {
+                      "description": "When the device paired, as an RFC 3339 timestamp. Left out when the server didn't record it.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ],
+                  "type": "object"
+                },
+                "type": [
+                  "null",
+                  "array"
+                ]
+              },
+              "error": {
+                "description": "Why pairing couldn't come online, such as no network. Left out when there is no problem.",
+                "type": "string"
+              },
+              "open_until": {
+                "description": "Until when a new device can ask to pair, as an RFC 3339 timestamp. Left out when no new device can. Allowing a device closes the window early.",
+                "type": "string"
+              },
+              "request": {
+                "additionalProperties": false,
+                "description": "The device that has asked to pair and is waiting for an answer. Left out when no device is waiting. Answer it with server.pairing.confirm or server.pairing.reject.",
+                "properties": {
+                  "code": {
+                    "description": "Six digits that the device also shows. Confirm only if the device in hand shows the same code.",
+                    "type": "string"
+                  },
+                  "device_id": {
+                    "description": "Identifies the device that asked, such as nodekey:2de6…. Pass it to server.pairing.confirm or server.pairing.reject.",
+                    "type": "string"
+                  },
+                  "name": {
+                    "description": "What the device calls itself, such as Jack's iPhone. The device chose it, so it proves nothing. Left out when the device gave none.",
+                    "type": "string"
+                  },
+                  "requested_at": {
+                    "description": "When the device asked, as an RFC 3339 timestamp.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "device_id",
+                  "code",
+                  "requested_at"
+                ],
+                "type": "object"
+              },
+              "state": {
+                "description": "'off' (no device is paired and no pairing window is open), 'starting' (coming online), or 'on' (paired devices can connect). Treat a value you don't know as 'starting'.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "pairing"
+        ],
+        "type": "object"
+      },
+      "response_example": "{\n  \"pairing\": {\n    \"state\": \"on\",\n    \"devices\": [\n      {\n        \"id\": \"nodekey:7a109845690c9307f1bd670b7e174241b8d395740237fe34abd5d20f010b9d26\",\n        \"name\": \"laptop\",\n        \"paired_at\": \"2026-11-28T09:12:40Z\"\n      }\n    ]\n  }\n}",
+      "validation_notes": [
+        "After the call, no new device can ask to pair, and the last link stops working. A device that was waiting for an answer is told that the window closed. Paired devices stay paired and connected.",
+        "If no window is open, the call changes nothing, so calling it again is safe.",
+        "If no device is paired, pairing then turns off. The result may still show `state` as `on`, and `server.status` reports `off` soon after.",
+        "If the server can't pair devices, the call fails with `not_supported`.",
+        "The server accepts this method only over its local Unix socket, or its named pipe on Windows. Over any other connection, such as TCP or Tailscale, the call fails with status 403."
+      ]
+    },
+    {
+      "description": "Pair the device that asked to pair, once it shows the same code.",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "device_id": {
+            "description": "The device_id of the request to confirm, from the pairing status.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id"
+        ],
+        "type": "object"
+      },
+      "invoke": {
+        "method": "server.pairing.confirm"
+      },
+      "local": true,
+      "name": "server.pairing.confirm",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "pairing": {
+            "additionalProperties": false,
+            "description": "The pairing status after the call.",
+            "properties": {
+              "devices": {
+                "description": "The paired devices, oldest first. Left out when there are none.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "connected": {
+                      "description": "True while the device has a connection to the server open. Left out when it has none.",
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "description": "Identifies the device, such as nodekey:7a10…. Pass it to server.pairing.remove.",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "What the device called itself when it paired, such as Jack's iPhone. Left out when the device gave none.",
+                      "type": "string"
+                    },
+                    "paired_at": {
+                      "description": "When the device paired, as an RFC 3339 timestamp. Left out when the server didn't record it.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ],
+                  "type": "object"
+                },
+                "type": [
+                  "null",
+                  "array"
+                ]
+              },
+              "error": {
+                "description": "Why pairing couldn't come online, such as no network. Left out when there is no problem.",
+                "type": "string"
+              },
+              "open_until": {
+                "description": "Until when a new device can ask to pair, as an RFC 3339 timestamp. Left out when no new device can. Allowing a device closes the window early.",
+                "type": "string"
+              },
+              "request": {
+                "additionalProperties": false,
+                "description": "The device that has asked to pair and is waiting for an answer. Left out when no device is waiting. Answer it with server.pairing.confirm or server.pairing.reject.",
+                "properties": {
+                  "code": {
+                    "description": "Six digits that the device also shows. Confirm only if the device in hand shows the same code.",
+                    "type": "string"
+                  },
+                  "device_id": {
+                    "description": "Identifies the device that asked, such as nodekey:2de6…. Pass it to server.pairing.confirm or server.pairing.reject.",
+                    "type": "string"
+                  },
+                  "name": {
+                    "description": "What the device calls itself, such as Jack's iPhone. The device chose it, so it proves nothing. Left out when the device gave none.",
+                    "type": "string"
+                  },
+                  "requested_at": {
+                    "description": "When the device asked, as an RFC 3339 timestamp.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "device_id",
+                  "code",
+                  "requested_at"
+                ],
+                "type": "object"
+              },
+              "state": {
+                "description": "'off' (no device is paired and no pairing window is open), 'starting' (coming online), or 'on' (paired devices can connect). Treat a value you don't know as 'starting'.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "pairing"
+        ],
+        "type": "object"
+      },
+      "request_example": "{\"device_id\": \"nodekey:2de6d32549084995e0bd5c6a8c0f5b6f6c2f5a8e0d4b7a1c9e3f2a6b8d0c4e71\"}",
+      "response_example": "{\n  \"pairing\": {\n    \"state\": \"on\",\n    \"devices\": [\n      {\n        \"id\": \"nodekey:7a109845690c9307f1bd670b7e174241b8d395740237fe34abd5d20f010b9d26\",\n        \"name\": \"laptop\",\n        \"paired_at\": \"2026-11-28T09:12:40Z\"\n      },\n      {\n        \"id\": \"nodekey:2de6d32549084995e0bd5c6a8c0f5b6f6c2f5a8e0d4b7a1c9e3f2a6b8d0c4e71\",\n        \"name\": \"Jack's iPhone\",\n        \"paired_at\": \"2026-11-29T17:04:02Z\"\n      }\n    ]\n  }\n}",
+      "validation_notes": [
+        "Take `device_id` from `pairing.request` in the status. Confirm only after the person has checked that the device shows the same `code`. Anyone who saw the link can ask to pair, and the device chose its own name.",
+        "Confirming pairs the device and closes the window, so `open_until` is left out of the result. The device can reach the server from then on.",
+        "If no device with that ID is waiting, the call fails with `not_found`. The device may have given up, or the window may have closed.",
+        "If `device_id` is missing or isn't a device ID, the call fails with `bad_request`. A device ID is `nodekey:` followed by 64 hex digits.",
+        "If the server can't save its list of paired devices, the call fails with `conflict`, and the device keeps waiting.",
+        "If the server can't pair devices, the call fails with `not_supported`.",
+        "The server accepts this method only over its local Unix socket, or its named pipe on Windows. Over any other connection, such as TCP or Tailscale, the call fails with status 403."
+      ]
+    },
+    {
+      "description": "Let one new device ask to pair with the server, and get the pairing link to show it.",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "What the link calls this server, such as Studio. The device saves the server under this name. If left out, the server uses the machine's host name. Longer than 64 bytes is cut.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "invoke": {
+        "method": "server.pairing.open"
+      },
+      "local": true,
+      "name": "server.pairing.open",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "link": {
+            "description": "The pairing link, such as rex://pair?a=…&n=Studio&t=…. Show it as a QR code or copy it to the new device. Every call returns a new link, and a device can use it to ask to pair only until pairing.open_until. Don't log it.",
+            "type": "string"
+          },
+          "pairing": {
+            "additionalProperties": false,
+            "description": "The pairing status after the call.",
+            "properties": {
+              "devices": {
+                "description": "The paired devices, oldest first. Left out when there are none.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "connected": {
+                      "description": "True while the device has a connection to the server open. Left out when it has none.",
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "description": "Identifies the device, such as nodekey:7a10…. Pass it to server.pairing.remove.",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "What the device called itself when it paired, such as Jack's iPhone. Left out when the device gave none.",
+                      "type": "string"
+                    },
+                    "paired_at": {
+                      "description": "When the device paired, as an RFC 3339 timestamp. Left out when the server didn't record it.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ],
+                  "type": "object"
+                },
+                "type": [
+                  "null",
+                  "array"
+                ]
+              },
+              "error": {
+                "description": "Why pairing couldn't come online, such as no network. Left out when there is no problem.",
+                "type": "string"
+              },
+              "open_until": {
+                "description": "Until when a new device can ask to pair, as an RFC 3339 timestamp. Left out when no new device can. Allowing a device closes the window early.",
+                "type": "string"
+              },
+              "request": {
+                "additionalProperties": false,
+                "description": "The device that has asked to pair and is waiting for an answer. Left out when no device is waiting. Answer it with server.pairing.confirm or server.pairing.reject.",
+                "properties": {
+                  "code": {
+                    "description": "Six digits that the device also shows. Confirm only if the device in hand shows the same code.",
+                    "type": "string"
+                  },
+                  "device_id": {
+                    "description": "Identifies the device that asked, such as nodekey:2de6…. Pass it to server.pairing.confirm or server.pairing.reject.",
+                    "type": "string"
+                  },
+                  "name": {
+                    "description": "What the device calls itself, such as Jack's iPhone. The device chose it, so it proves nothing. Left out when the device gave none.",
+                    "type": "string"
+                  },
+                  "requested_at": {
+                    "description": "When the device asked, as an RFC 3339 timestamp.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "device_id",
+                  "code",
+                  "requested_at"
+                ],
+                "type": "object"
+              },
+              "state": {
+                "description": "'off' (no device is paired and no pairing window is open), 'starting' (coming online), or 'on' (paired devices can connect). Treat a value you don't know as 'starting'.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "pairing",
+          "link"
+        ],
+        "type": "object"
+      },
+      "request_example": "{\"name\": \"studio\"}",
+      "response_example": "{\n  \"link\": \"rex://pair?a=rxAQEgNyZXgtcmVsYXktYS5leGFtcGxlLmNvbTo0NDM&n=studio&t=Xq3vR8pL2mN0aB7cD4eF\",\n  \"pairing\": {\n    \"state\": \"on\",\n    \"open_until\": \"2026-11-29T17:07:31Z\",\n    \"devices\": [\n      {\n        \"id\": \"nodekey:7a109845690c9307f1bd670b7e174241b8d395740237fe34abd5d20f010b9d26\",\n        \"name\": \"laptop\",\n        \"paired_at\": \"2026-11-28T09:12:40Z\"\n      }\n    ]\n  }\n}",
+      "validation_notes": [
+        "Show `link` as a QR code, or copy it to the new device. It holds a one-time token. Don't log it, and don't save it.",
+        "Every call returns a new link, and an earlier link stops working. A device that was waiting for an answer is dropped.",
+        "A device can use the link to ask to pair until `pairing.open_until`, five minutes after the call. The owner then has to confirm the device with `server.pairing.confirm`. Confirming one device closes the window, so a link pairs one device.",
+        "`name` is what the link calls the server. The device saves the server under it. If it is left out, the server uses the machine's host name. The server removes control characters and cuts a name longer than 64 bytes.",
+        "If pairing isn't running, the call starts it, and answers once the link is ready. That can take up to 30 seconds, so allow the call that long. If pairing can't come online, the call fails with `timeout` after 30 seconds, or sooner with `conflict`, and the message says why.",
+        "No event reports later changes. To see a device ask to pair, call `server.status` again, such as once a second until `pairing.open_until`.",
+        "If the server can't pair devices, the call fails with `not_supported`.",
+        "The server accepts this method only over its local Unix socket, or its named pipe on Windows. Over any other connection, such as TCP or Tailscale, the call fails with status 403."
+      ]
+    },
+    {
+      "description": "Turn away the device that asked to pair.",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "device_id": {
+            "description": "The device_id of the request to reject, from the pairing status.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id"
+        ],
+        "type": "object"
+      },
+      "invoke": {
+        "method": "server.pairing.reject"
+      },
+      "local": true,
+      "name": "server.pairing.reject",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "pairing": {
+            "additionalProperties": false,
+            "description": "The pairing status after the call.",
+            "properties": {
+              "devices": {
+                "description": "The paired devices, oldest first. Left out when there are none.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "connected": {
+                      "description": "True while the device has a connection to the server open. Left out when it has none.",
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "description": "Identifies the device, such as nodekey:7a10…. Pass it to server.pairing.remove.",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "What the device called itself when it paired, such as Jack's iPhone. Left out when the device gave none.",
+                      "type": "string"
+                    },
+                    "paired_at": {
+                      "description": "When the device paired, as an RFC 3339 timestamp. Left out when the server didn't record it.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ],
+                  "type": "object"
+                },
+                "type": [
+                  "null",
+                  "array"
+                ]
+              },
+              "error": {
+                "description": "Why pairing couldn't come online, such as no network. Left out when there is no problem.",
+                "type": "string"
+              },
+              "open_until": {
+                "description": "Until when a new device can ask to pair, as an RFC 3339 timestamp. Left out when no new device can. Allowing a device closes the window early.",
+                "type": "string"
+              },
+              "request": {
+                "additionalProperties": false,
+                "description": "The device that has asked to pair and is waiting for an answer. Left out when no device is waiting. Answer it with server.pairing.confirm or server.pairing.reject.",
+                "properties": {
+                  "code": {
+                    "description": "Six digits that the device also shows. Confirm only if the device in hand shows the same code.",
+                    "type": "string"
+                  },
+                  "device_id": {
+                    "description": "Identifies the device that asked, such as nodekey:2de6…. Pass it to server.pairing.confirm or server.pairing.reject.",
+                    "type": "string"
+                  },
+                  "name": {
+                    "description": "What the device calls itself, such as Jack's iPhone. The device chose it, so it proves nothing. Left out when the device gave none.",
+                    "type": "string"
+                  },
+                  "requested_at": {
+                    "description": "When the device asked, as an RFC 3339 timestamp.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "device_id",
+                  "code",
+                  "requested_at"
+                ],
+                "type": "object"
+              },
+              "state": {
+                "description": "'off' (no device is paired and no pairing window is open), 'starting' (coming online), or 'on' (paired devices can connect). Treat a value you don't know as 'starting'.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "pairing"
+        ],
+        "type": "object"
+      },
+      "request_example": "{\"device_id\": \"nodekey:2de6d32549084995e0bd5c6a8c0f5b6f6c2f5a8e0d4b7a1c9e3f2a6b8d0c4e71\"}",
+      "response_example": "{\n  \"pairing\": {\n    \"state\": \"on\",\n    \"open_until\": \"2026-11-29T17:07:31Z\"\n  }\n}",
+      "validation_notes": [
+        "Take `device_id` from `pairing.request` in the status. The device is told that the owner turned it away, and can't ask again with the same key during this window.",
+        "The window stays open until `open_until`, so another device, such as the person's own, can still ask. Close it with `server.pairing.close`.",
+        "If no device with that ID is waiting, the call fails with `not_found`.",
+        "If `device_id` is missing or isn't a device ID, the call fails with `bad_request`.",
+        "If the server can't pair devices, the call fails with `not_supported`.",
+        "The server accepts this method only over its local Unix socket, or its named pipe on Windows. Over any other connection, such as TCP or Tailscale, the call fails with status 403."
+      ]
+    },
+    {
+      "description": "Unpair a device, so that it can no longer reach the server.",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "device_id": {
+            "description": "The id of the device to unpair, from the pairing status.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id"
+        ],
+        "type": "object"
+      },
+      "invoke": {
+        "method": "server.pairing.remove"
+      },
+      "local": true,
+      "name": "server.pairing.remove",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "pairing": {
+            "additionalProperties": false,
+            "description": "The pairing status after the call.",
+            "properties": {
+              "devices": {
+                "description": "The paired devices, oldest first. Left out when there are none.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "connected": {
+                      "description": "True while the device has a connection to the server open. Left out when it has none.",
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "description": "Identifies the device, such as nodekey:7a10…. Pass it to server.pairing.remove.",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "What the device called itself when it paired, such as Jack's iPhone. Left out when the device gave none.",
+                      "type": "string"
+                    },
+                    "paired_at": {
+                      "description": "When the device paired, as an RFC 3339 timestamp. Left out when the server didn't record it.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ],
+                  "type": "object"
+                },
+                "type": [
+                  "null",
+                  "array"
+                ]
+              },
+              "error": {
+                "description": "Why pairing couldn't come online, such as no network. Left out when there is no problem.",
+                "type": "string"
+              },
+              "open_until": {
+                "description": "Until when a new device can ask to pair, as an RFC 3339 timestamp. Left out when no new device can. Allowing a device closes the window early.",
+                "type": "string"
+              },
+              "request": {
+                "additionalProperties": false,
+                "description": "The device that has asked to pair and is waiting for an answer. Left out when no device is waiting. Answer it with server.pairing.confirm or server.pairing.reject.",
+                "properties": {
+                  "code": {
+                    "description": "Six digits that the device also shows. Confirm only if the device in hand shows the same code.",
+                    "type": "string"
+                  },
+                  "device_id": {
+                    "description": "Identifies the device that asked, such as nodekey:2de6…. Pass it to server.pairing.confirm or server.pairing.reject.",
+                    "type": "string"
+                  },
+                  "name": {
+                    "description": "What the device calls itself, such as Jack's iPhone. The device chose it, so it proves nothing. Left out when the device gave none.",
+                    "type": "string"
+                  },
+                  "requested_at": {
+                    "description": "When the device asked, as an RFC 3339 timestamp.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "device_id",
+                  "code",
+                  "requested_at"
+                ],
+                "type": "object"
+              },
+              "state": {
+                "description": "'off' (no device is paired and no pairing window is open), 'starting' (coming online), or 'on' (paired devices can connect). Treat a value you don't know as 'starting'.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "pairing"
+        ],
+        "type": "object"
+      },
+      "request_example": "{\"device_id\": \"nodekey:2de6d32549084995e0bd5c6a8c0f5b6f6c2f5a8e0d4b7a1c9e3f2a6b8d0c4e71\"}",
+      "response_example": "{\n  \"pairing\": {\n    \"state\": \"on\",\n    \"devices\": [\n      {\n        \"id\": \"nodekey:7a109845690c9307f1bd670b7e174241b8d395740237fe34abd5d20f010b9d26\",\n        \"name\": \"laptop\",\n        \"paired_at\": \"2026-11-28T09:12:40Z\",\n        \"connected\": true\n      }\n    ]\n  }\n}",
+      "validation_notes": [
+        "Take `device_id` from the `id` of a device in `pairing.devices`.",
+        "The server takes the device off its list, and then closes every connection the device has open. The device can't reach the server again unless it pairs again.",
+        "If no device is left and no window is open, pairing then turns off. The result may still show `state` as `on`, and `server.status` reports `off` soon after.",
+        "If no device with that ID is paired, the call fails with `not_found`.",
+        "The call works while pairing is off or still starting, too. The device can't reach the server after that, even once pairing comes online.",
+        "If the server can't read or save its list of paired devices, the call fails with `conflict`.",
+        "If `device_id` is missing or isn't a device ID, the call fails with `bad_request`.",
+        "If the server can't pair devices, the call fails with `not_supported`.",
+        "The server accepts this method only over its local Unix socket, or its named pipe on Windows. Over any other connection, such as TCP or Tailscale, the call fails with status 403."
+      ]
+    },
+    {
+      "description": "Get the server's identity, session count, configuration, and Tailscale and pairing status.",
       "input_schema": {
         "additionalProperties": false,
         "type": "object"
@@ -3944,6 +5199,131 @@
           "instance_id": {
             "description": "A random ID for this run of the server. A new value means a new server process, even if pid is the same.",
             "type": "string"
+          },
+          "listeners": {
+            "description": "Each endpoint the server accepts connections on, primary first. Servers older than API revision 12 leave it out. Doesn't include built-in Tailscale, which the tailscale member describes.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "addresses": {
+                  "description": "The addresses the listener is bound to, such as a socket path or 127.0.0.1:54321. They show the port that an endpoint like 127.0.0.1:0 got. Left out when the server can't tell.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": [
+                    "null",
+                    "array"
+                  ]
+                },
+                "admission": {
+                  "description": "Which callers the listener lets in: 'peer_credentials', 'anonymous', 'tailscale_owner', 'tailscale_identified', or 'login_server'. Left out when the server can't tell. Show a value you don't know as it is.",
+                  "type": "string"
+                },
+                "endpoint": {
+                  "description": "The endpoint the listener was configured with, such as unix:///run/rex.sock, 127.0.0.1:7297, or tailnet://:7297.",
+                  "type": "string"
+                },
+                "primary": {
+                  "description": "True for the server's primary endpoint, where commands such as rex server status and rex server stop look for the server. Left out for the other listeners.",
+                  "type": "boolean"
+                },
+                "transport": {
+                  "description": "How the listener identifies its callers: 'unix', 'named_pipe', 'tcp', or 'tailscale'. Show a value you don't know as it is.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "endpoint",
+                "transport"
+              ],
+              "type": "object"
+            },
+            "type": [
+              "null",
+              "array"
+            ]
+          },
+          "pairing": {
+            "additionalProperties": false,
+            "description": "The status of pairing: whether paired devices can reach the server, a device that is asking to pair, and the paired devices. Present only when the server can pair and the caller connected through the server's Unix socket or named pipe, where pairing is managed.",
+            "properties": {
+              "devices": {
+                "description": "The paired devices, oldest first. Left out when there are none.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "connected": {
+                      "description": "True while the device has a connection to the server open. Left out when it has none.",
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "description": "Identifies the device, such as nodekey:7a10…. Pass it to server.pairing.remove.",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "What the device called itself when it paired, such as Jack's iPhone. Left out when the device gave none.",
+                      "type": "string"
+                    },
+                    "paired_at": {
+                      "description": "When the device paired, as an RFC 3339 timestamp. Left out when the server didn't record it.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ],
+                  "type": "object"
+                },
+                "type": [
+                  "null",
+                  "array"
+                ]
+              },
+              "error": {
+                "description": "Why pairing couldn't come online, such as no network. Left out when there is no problem.",
+                "type": "string"
+              },
+              "open_until": {
+                "description": "Until when a new device can ask to pair, as an RFC 3339 timestamp. Left out when no new device can. Allowing a device closes the window early.",
+                "type": "string"
+              },
+              "request": {
+                "additionalProperties": false,
+                "description": "The device that has asked to pair and is waiting for an answer. Left out when no device is waiting. Answer it with server.pairing.confirm or server.pairing.reject.",
+                "properties": {
+                  "code": {
+                    "description": "Six digits that the device also shows. Confirm only if the device in hand shows the same code.",
+                    "type": "string"
+                  },
+                  "device_id": {
+                    "description": "Identifies the device that asked, such as nodekey:2de6…. Pass it to server.pairing.confirm or server.pairing.reject.",
+                    "type": "string"
+                  },
+                  "name": {
+                    "description": "What the device calls itself, such as Jack's iPhone. The device chose it, so it proves nothing. Left out when the device gave none.",
+                    "type": "string"
+                  },
+                  "requested_at": {
+                    "description": "When the device asked, as an RFC 3339 timestamp.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "device_id",
+                  "code",
+                  "requested_at"
+                ],
+                "type": "object"
+              },
+              "state": {
+                "description": "'off' (no device is paired and no pairing window is open), 'starting' (coming online), or 'on' (paired devices can connect). Treat a value you don't know as 'starting'.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
           },
           "pid": {
             "description": "The server's process ID.",
@@ -4049,12 +5429,13 @@
         ],
         "type": "object"
       },
-      "response_example": "{\n  \"pid\": 1234,\n  \"instance_id\": \"7d7e9aca-9a92-41b1-b849-418e76d8f84b\",\n  \"host_id\": \"0e9d6c1f-4a3b-4a52-9c85-2f6d3f6f2f10\",\n  \"started_at\": \"2026-08-13T12:00:00Z\",\n  \"exit_empty\": false,\n  \"session_count\": 2,\n  \"tailscale\": {\n    \"state\": \"running\",\n    \"dns_name\": \"rex.tail1234.ts.net\",\n    \"account\": {\n      \"login_name\": \"alice@example.com\"\n    },\n    \"tailnet_name\": \"Superlogical\",\n    \"allow_tailnet_members\": false,\n    \"https\": {\n      \"state\": \"available\",\n      \"url\": \"https://rex.tail1234.ts.net\"\n    }\n  },\n  \"config\": {\n    \"generation\": 3,\n    \"hash\": \"a3f1c0de5b7e2a94c6d8f0e1b2a3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5\"\n  }\n}",
+      "response_example": "{\n  \"pid\": 1234,\n  \"instance_id\": \"7d7e9aca-9a92-41b1-b849-418e76d8f84b\",\n  \"host_id\": \"0e9d6c1f-4a3b-4a52-9c85-2f6d3f6f2f10\",\n  \"started_at\": \"2026-08-13T12:00:00Z\",\n  \"exit_empty\": false,\n  \"session_count\": 2,\n  \"tailscale\": {\n    \"state\": \"running\",\n    \"dns_name\": \"rex.tail1234.ts.net\",\n    \"account\": {\n      \"login_name\": \"alice@example.com\"\n    },\n    \"tailnet_name\": \"Superlogical\",\n    \"allow_tailnet_members\": false,\n    \"https\": {\n      \"state\": \"available\",\n      \"url\": \"https://rex.tail1234.ts.net\"\n    }\n  },\n  \"pairing\": {\n    \"state\": \"on\",\n    \"open_until\": \"2026-11-29T17:07:31Z\",\n    \"request\": {\n      \"device_id\": \"nodekey:2de6d32549084995e0bd5c6a8c0f5b6f6c2f5a8e0d4b7a1c9e3f2a6b8d0c4e71\",\n      \"name\": \"Jack's iPhone\",\n      \"code\": \"493817\",\n      \"requested_at\": \"2026-11-29T17:03:12Z\"\n    },\n    \"devices\": [\n      {\n        \"id\": \"nodekey:7a109845690c9307f1bd670b7e174241b8d395740237fe34abd5d20f010b9d26\",\n        \"name\": \"laptop\",\n        \"paired_at\": \"2026-11-28T09:12:40Z\",\n        \"connected\": true\n      }\n    ]\n  },\n  \"config\": {\n    \"generation\": 3,\n    \"hash\": \"a3f1c0de5b7e2a94c6d8f0e1b2a3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5\"\n  }\n}",
       "validation_notes": [
         "Two servers report the same `host_id` only when they see the same files, as two servers run by one user on one machine usually do. If the values differ, or either one is missing, assume the servers don't share files. The value means nothing else.",
         "`config` describes the last load of the configuration file. Its `generation` and `hash` match the `config` of a `client.keymap` result taken at the same moment.",
         "A client that saved a keymap can compare `config.hash` and `instance_id` with the values it saved. If either differs, call `client.keymap` again.",
-        "Later changes to `tailscale` arrive as `tailscale_status_changed` events, which only connections that called `session.attach_all` or `session.bootstrap` receive."
+        "Later changes to `tailscale` arrive as `tailscale_status_changed` events, which only connections that called `session.attach_all` or `session.bootstrap` receive.",
+        "`pairing` appears only for a caller that connected through the server's Unix socket or named pipe, because only those callers may manage pairing. Every other caller, such as one over built-in Tailscale or a paired device, gets no `pairing`, just as on a server that can't pair devices. No event reports changes to it, so call `server.status` again to see them. It never holds the pairing link."
       ]
     },
     {
@@ -4735,7 +6116,7 @@
             "type": "string"
           },
           "rex_version": {
-            "description": "The version of Rex the server runs, as rex version prints it, such as 0.0.1780750825-g9a754d.",
+            "description": "The version of Rex the server runs, as rex version prints it, such as 1.2.0-snapshot.214.",
             "type": "string"
           }
         },
@@ -4746,7 +6127,7 @@
         ],
         "type": "object"
       },
-      "response_example": "{\n  \"rex_version\": \"0.0.1780750825-g9a754d\",\n  \"platform\": \"darwin_arm64\",\n  \"commit\": \"9a754d1234567890\",\n  \"built_at\": \"2026-06-06T13:00:25Z\",\n  \"dirty\": false\n}",
+      "response_example": "{\n  \"rex_version\": \"1.2.0-snapshot.214\",\n  \"platform\": \"darwin_arm64\",\n  \"commit\": \"9a754d1234567890\",\n  \"built_at\": \"2026-06-06T13:00:25Z\",\n  \"dirty\": false\n}",
       "validation_notes": [
         "A missing `api_revision` or `api_min_revision` means 0. Servers from before these fields existed leave both out."
       ]
@@ -4784,7 +6165,7 @@
                 ]
               },
               "kind": {
-                "description": "How the server identified the client: 'peer' (Unix socket credentials), 'windows_peer' (named pipe credentials), 'tailscale' (a Tailscale login), or 'anonymous' (not identified). Show a kind you don't know by its name.",
+                "description": "How the server identified the client: 'peer' (Unix socket credentials), 'windows_peer' (named pipe credentials), 'tailscale' (a Tailscale login), 'paired_device' (a paired device), or 'anonymous' (not identified). Show a kind you don't know by its name.",
                 "type": "string"
               },
               "login_name": {
@@ -4831,7 +6212,7 @@
                 ]
               },
               "transport": {
-                "description": "How the client first reached Rex: 'unix', 'named_pipe', 'tcp', or 'tailscale'. A login server passes it on unchanged.",
+                "description": "How the client first reached Rex: 'unix', 'named_pipe', 'tcp', 'tailscale', or 'pairing'. A login server passes it on unchanged. Show a transport you don't know by its name.",
                 "type": "string"
               },
               "uid": {
@@ -4908,7 +6289,7 @@
                 "type": "string"
               },
               "revision": {
-                "description": "The view's revision. It goes up by one with every change, so a larger revision is a newer view of the session.",
+                "description": "The view's revision. A larger revision is a newer view of the session, even across a server restart. It goes up by one with each change, and jumps ahead when a restarted server restores the session.",
                 "minimum": 0,
                 "type": "integer"
               },
@@ -5097,6 +6478,13 @@
                         "array"
                       ]
                     },
+                    "tiled_zoomed_block_id": {
+                      "description": "The block of the tiled layer zoomed to fill the window, if any. Focus can be on it or in a floating layer. Draw it over the whole window, behind the floating layers. Layouts keep their normal sizes.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
                     "window_id": {
                       "description": "The window's ID.",
                       "type": [
@@ -5105,7 +6493,7 @@
                       ]
                     },
                     "zoomed_block_id": {
-                      "description": "The block zoomed to fill the window, if any. Layouts keep their normal sizes, so draw this block over the whole window.",
+                      "description": "The focused block, if it is zoomed to fill the window. If it equals tiled_zoomed_block_id, draw it as that field says. Otherwise it is in a floating layer, so draw it over the whole window, in front of every layer. Layouts keep their normal sizes.",
                       "type": [
                         "string",
                         "null"
@@ -5261,7 +6649,7 @@
             "type": "string"
           },
           "preferred_session_id": {
-            "description": "The session to attach to, if it exists. Otherwise the server attaches the first session. Ignored when attach_session_ids is set.",
+            "description": "The session to attach to, if it exists. Otherwise the server attaches the first session it can. Ignored when attach_session_ids is set.",
             "type": "string"
           }
         },
@@ -5313,7 +6701,7 @@
             "type": "object"
           },
           "attached_sessions": {
-            "description": "The sessions attached from attach_session_ids, in the order requested. Sessions that don't exist are left out.",
+            "description": "The sessions attached from attach_session_ids, in the order requested. Sessions that don't exist are left out, and so may be sessions that are being destroyed.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -5352,7 +6740,7 @@
                       "type": "string"
                     },
                     "revision": {
-                      "description": "The view's revision. It goes up by one with every change, so a larger revision is a newer view of the session.",
+                      "description": "The view's revision. A larger revision is a newer view of the session, even across a server restart. It goes up by one with each change, and jumps ahead when a restarted server restores the session.",
                       "minimum": 0,
                       "type": "integer"
                     },
@@ -5541,6 +6929,13 @@
                               "array"
                             ]
                           },
+                          "tiled_zoomed_block_id": {
+                            "description": "The block of the tiled layer zoomed to fill the window, if any. Focus can be on it or in a floating layer. Draw it over the whole window, behind the floating layers. Layouts keep their normal sizes.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
                           "window_id": {
                             "description": "The window's ID.",
                             "type": [
@@ -5549,7 +6944,7 @@
                             ]
                           },
                           "zoomed_block_id": {
-                            "description": "The block zoomed to fill the window, if any. Layouts keep their normal sizes, so draw this block over the whole window.",
+                            "description": "The focused block, if it is zoomed to fill the window. If it equals tiled_zoomed_block_id, draw it as that field says. Otherwise it is in a floating layer, so draw it over the whole window, in front of every layer. Layouts keep their normal sizes.",
                             "type": [
                               "string",
                               "null"
@@ -5638,7 +7033,7 @@
           },
           "selected_session": {
             "additionalProperties": false,
-            "description": "The session the server chose and attached. Null if you sent attach_session_ids or there are no sessions.",
+            "description": "The session the server chose and attached. Null if you sent attach_session_ids, or if no session could be attached.",
             "properties": {
               "session": {
                 "additionalProperties": false,
@@ -5675,7 +7070,7 @@
                     "type": "string"
                   },
                   "revision": {
-                    "description": "The view's revision. It goes up by one with every change, so a larger revision is a newer view of the session.",
+                    "description": "The view's revision. A larger revision is a newer view of the session, even across a server restart. It goes up by one with each change, and jumps ahead when a restarted server restores the session.",
                     "minimum": 0,
                     "type": "integer"
                   },
@@ -5864,6 +7259,13 @@
                             "array"
                           ]
                         },
+                        "tiled_zoomed_block_id": {
+                          "description": "The block of the tiled layer zoomed to fill the window, if any. Focus can be on it or in a floating layer. Draw it over the whole window, behind the floating layers. Layouts keep their normal sizes.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
                         "window_id": {
                           "description": "The window's ID.",
                           "type": [
@@ -5872,7 +7274,7 @@
                           ]
                         },
                         "zoomed_block_id": {
-                          "description": "The block zoomed to fill the window, if any. Layouts keep their normal sizes, so draw this block over the whole window.",
+                          "description": "The focused block, if it is zoomed to fill the window. If it equals tiled_zoomed_block_id, draw it as that field says. Otherwise it is in a floating layer, so draw it over the whole window, in front of every layer. Layouts keep their normal sizes.",
                           "type": [
                             "string",
                             "null"
@@ -5954,6 +7356,131 @@
               "instance_id": {
                 "description": "A random ID for this run of the server. A new value means a new server process, even if pid is the same.",
                 "type": "string"
+              },
+              "listeners": {
+                "description": "Each endpoint the server accepts connections on, primary first. Servers older than API revision 12 leave it out. Doesn't include built-in Tailscale, which the tailscale member describes.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "addresses": {
+                      "description": "The addresses the listener is bound to, such as a socket path or 127.0.0.1:54321. They show the port that an endpoint like 127.0.0.1:0 got. Left out when the server can't tell.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": [
+                        "null",
+                        "array"
+                      ]
+                    },
+                    "admission": {
+                      "description": "Which callers the listener lets in: 'peer_credentials', 'anonymous', 'tailscale_owner', 'tailscale_identified', or 'login_server'. Left out when the server can't tell. Show a value you don't know as it is.",
+                      "type": "string"
+                    },
+                    "endpoint": {
+                      "description": "The endpoint the listener was configured with, such as unix:///run/rex.sock, 127.0.0.1:7297, or tailnet://:7297.",
+                      "type": "string"
+                    },
+                    "primary": {
+                      "description": "True for the server's primary endpoint, where commands such as rex server status and rex server stop look for the server. Left out for the other listeners.",
+                      "type": "boolean"
+                    },
+                    "transport": {
+                      "description": "How the listener identifies its callers: 'unix', 'named_pipe', 'tcp', or 'tailscale'. Show a value you don't know as it is.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "endpoint",
+                    "transport"
+                  ],
+                  "type": "object"
+                },
+                "type": [
+                  "null",
+                  "array"
+                ]
+              },
+              "pairing": {
+                "additionalProperties": false,
+                "description": "The status of pairing: whether paired devices can reach the server, a device that is asking to pair, and the paired devices. Present only when the server can pair and the caller connected through the server's Unix socket or named pipe, where pairing is managed.",
+                "properties": {
+                  "devices": {
+                    "description": "The paired devices, oldest first. Left out when there are none.",
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "connected": {
+                          "description": "True while the device has a connection to the server open. Left out when it has none.",
+                          "type": "boolean"
+                        },
+                        "id": {
+                          "description": "Identifies the device, such as nodekey:7a10…. Pass it to server.pairing.remove.",
+                          "type": "string"
+                        },
+                        "name": {
+                          "description": "What the device called itself when it paired, such as Jack's iPhone. Left out when the device gave none.",
+                          "type": "string"
+                        },
+                        "paired_at": {
+                          "description": "When the device paired, as an RFC 3339 timestamp. Left out when the server didn't record it.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id"
+                      ],
+                      "type": "object"
+                    },
+                    "type": [
+                      "null",
+                      "array"
+                    ]
+                  },
+                  "error": {
+                    "description": "Why pairing couldn't come online, such as no network. Left out when there is no problem.",
+                    "type": "string"
+                  },
+                  "open_until": {
+                    "description": "Until when a new device can ask to pair, as an RFC 3339 timestamp. Left out when no new device can. Allowing a device closes the window early.",
+                    "type": "string"
+                  },
+                  "request": {
+                    "additionalProperties": false,
+                    "description": "The device that has asked to pair and is waiting for an answer. Left out when no device is waiting. Answer it with server.pairing.confirm or server.pairing.reject.",
+                    "properties": {
+                      "code": {
+                        "description": "Six digits that the device also shows. Confirm only if the device in hand shows the same code.",
+                        "type": "string"
+                      },
+                      "device_id": {
+                        "description": "Identifies the device that asked, such as nodekey:2de6…. Pass it to server.pairing.confirm or server.pairing.reject.",
+                        "type": "string"
+                      },
+                      "name": {
+                        "description": "What the device calls itself, such as Jack's iPhone. The device chose it, so it proves nothing. Left out when the device gave none.",
+                        "type": "string"
+                      },
+                      "requested_at": {
+                        "description": "When the device asked, as an RFC 3339 timestamp.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "device_id",
+                      "code",
+                      "requested_at"
+                    ],
+                    "type": "object"
+                  },
+                  "state": {
+                    "description": "'off' (no device is paired and no pairing window is open), 'starting' (coming online), or 'on' (paired devices can connect). Treat a value you don't know as 'starting'.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "state"
+                ],
+                "type": "object"
               },
               "pid": {
                 "description": "The server's process ID.",
@@ -6140,6 +7667,10 @@
             "description": "The session to act on.",
             "type": "string"
           },
+          "undoable": {
+            "description": "If true, hold the window's blocks for about a minute so that the calling client can bring the window back with client.undo_close. Send it when a person closed the window. It only has an effect for a client attached to the session.",
+            "type": "boolean"
+          },
           "window_id": {
             "description": "The window to close. Leave it out to close the active window. Every block in it closes too.",
             "type": [
@@ -6175,6 +7706,7 @@
       "response_example": "{\"revision\": 42}",
       "validation_notes": [
         "The server closes every block in the window, which ends the programs running in them. The call returns once the blocks have closed.",
+        "If `undoable` is true and the caller is a client attached to the session, the server instead keeps the window's blocks running, out of every window, for about a minute, so that `client.undo_close` can put the window back. `block_closed` arrives for each block only once it is freed.",
         "If the window was active, the window after it becomes active, or the one before it if it was last.",
         "If the session doesn't exist, the call fails with `session_not_found`. If `window_id` names a window that isn't in the session, it fails with `not_found`. A window leaves the session as soon as a close starts, so closing the same window twice also fails with `not_found`.",
         "If `window_id` is left out and the session has no windows, the call fails with `conflict`."
@@ -6185,6 +7717,10 @@
       "input_schema": {
         "additionalProperties": false,
         "properties": {
+          "idempotency_key": {
+            "description": "A key of up to 128 bytes, chosen by the caller, that makes the call safe to retry. A call that repeats the key of an earlier successful call to the same method by the same principal, a short time later, creates nothing and returns the earlier response.",
+            "type": "string"
+          },
           "initial_windows": {
             "description": "Windows to create with the session, in order. The last one becomes the active window. If any of them fails, the server creates no session.",
             "items": {
@@ -6276,7 +7812,7 @@
         "Every argument is optional. With none, the server creates a session with no windows.",
         "If `label` is left out or empty, the server picks one that no other session has, such as `quiet-meadow`.",
         "The server sends `session_created` only once every window in `initial_windows` is ready, so no client sees a half-built session. If any window fails, the server closes the session and its blocks, and the call fails.",
-        "The calling client becomes the owner of every block in the initial windows.",
+        "The blocks in the initial windows start with no owner, because the calling client can't be attached to a session that doesn't exist yet. To own them, call `session.attach` and then `session.own_block`.",
         "The call doesn't attach the connection to the new session. Call `session.attach` to receive its events.",
         "If a layout is malformed, the call fails with `bad_request` before any block is created. A flavor that no creator provides fails with `not_found`.",
         "If the server already has as many sessions as it allows, the call fails with `conflict`."
@@ -6462,6 +7998,10 @@
           "session_id": {
             "description": "The session to destroy. Every block in it closes.",
             "type": "string"
+          },
+          "undoable": {
+            "description": "If true, hold the session for about a minute, hidden, so that the calling client can bring it back with client.undo_close. Send it when a person destroyed the session. It only has an effect for a client attached to the session, and for a session that has a window.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -6482,6 +8022,7 @@
       "validation_notes": [
         "The server closes every window and block in the session. Closing a terminal hangs up the program running in it, as closing a terminal window does.",
         "The call returns once the session has closed. `session_destroyed` is the last event about the session, though a `client_script_events_dropped` event for it can still follow.",
+        "If `undoable` is true, the caller is attached to the session with `session.attach` or `session.bootstrap`, and the session has a window, the server instead keeps the session for about a minute, hidden, with its blocks running, so that `client.undo_close` can bring it back. To every client it is destroyed all the same: every client is detached, `session_destroyed` goes out, and requests that name it fail with `session_not_found`. No `block_closed` events go out, then or when the server closes the session for good.",
         "The connection must be attached to the session, with `session.attach`, `session.bootstrap`, or `session.attach_all`, or the call fails with `conflict`.",
         "If `session_id` names no session, the call fails with `session_not_found`."
       ]
@@ -6749,7 +8290,7 @@
       "validation_notes": [
         "`bounds` is measured from the window's top-left corner. Its width and height must be greater than 0.",
         "The new layer is in the block's own window, in front of every other floating layer there.",
-        "Focus and the active window don't change. If the window was zoomed, the zoom ends.",
+        "Focus and the active window don't change. If the block was the zoomed block of the window's layout, that zoom ends, because the block has left the layout. Any other zoom stays.",
         "Floating the last block of a window's layout leaves the layout empty. The window stays open, and its layer of kind `tiled` in `session.view` keeps the same `layer_id`.",
         "If the session doesn't exist, the call fails with `session_not_found`. If `block_id` names a block that isn't in any window, including a detached block, it fails with `not_found`, and bad `bounds` fail with `bad_request`.",
         "If the block is already in a floating layer, the call fails with `bad_request`."
@@ -6799,7 +8340,8 @@
       "request_example": "{\n  \"session_id\": \"session:<uuid>\",\n  \"block_id\": \"block:<uuid>\"\n}",
       "response_example": "{\"revision\": 42}",
       "validation_notes": [
-        "The block can be in the window's layout or in a floating layer. If it isn't already its window's focused block, any zoom in that window ends.",
+        "The block can be in the window's layout or in a floating layer.",
+        "A zoomed block of a floating layer loses its zoom when focus moves to any other block. A zoomed block of the window's layout loses it only when focus moves to a different block of that layout, and stays zoomed behind a floating layer that takes focus.",
         "If the block already has focus in the active window, the call changes nothing.",
         "If the session doesn't exist, the call fails with `session_not_found`. If `block_id` names a block that isn't in any window, including a detached block, it fails with `not_found`."
       ]
@@ -6856,7 +8398,7 @@
       "response_example": "{\"revision\": 42}",
       "validation_notes": [
         "The search starts at the focused block of the active window. It covers every block in that window, floating layers included, by where each appears on screen. When two blocks are equally close, the one in front wins.",
-        "If no block lies in `direction`, focus doesn't change and the call still succeeds. Moving focus ends any zoom in the window.",
+        "If no block lies in `direction`, focus doesn't change and the call still succeeds. Moving focus ends a zoom as `session.focus_block` describes.",
         "If the session doesn't exist, the call fails with `session_not_found`. If the session has no windows, it fails with `conflict`."
       ]
     },
@@ -6901,7 +8443,7 @@
       "response_example": "{\"revision\": 42}",
       "validation_notes": [
         "Blocks are in layout order: the window's layout first, reading each split's `before` side ahead of its `after` side, then each floating layer from back to front.",
-        "If there's no next block, focus doesn't change and the call still succeeds. Moving focus ends any zoom in the window.",
+        "If there's no next block, focus doesn't change and the call still succeeds. Moving focus ends a zoom as `session.focus_block` describes.",
         "If the session doesn't exist, the call fails with `session_not_found`. If the session has no windows, it fails with `conflict`."
       ]
     },
@@ -6992,7 +8534,7 @@
       "response_example": "{\"revision\": 42}",
       "validation_notes": [
         "Blocks are in layout order: the window's layout first, reading each split's `before` side ahead of its `after` side, then each floating layer from back to front.",
-        "If there's no previous block, focus doesn't change and the call still succeeds. Moving focus ends any zoom in the window.",
+        "If there's no previous block, focus doesn't change and the call still succeeds. Moving focus ends a zoom as `session.focus_block` describes.",
         "If the session doesn't exist, the call fails with `session_not_found`. If the session has no windows, it fails with `conflict`."
       ]
     },
@@ -7321,7 +8863,7 @@
                       "type": "string"
                     },
                     "name": {
-                      "description": "The program's name, such as Rex.app or rex.",
+                      "description": "The program's name, such as Rex.app or rex. If it is longer than 256 bytes, the server keeps only the first 256.",
                       "type": "string"
                     },
                     "platform": {
@@ -7329,7 +8871,7 @@
                       "type": "string"
                     },
                     "version": {
-                      "description": "The program's version, as the program prints it, such as 1.6.0.",
+                      "description": "The program's version, as the program prints it, such as 1.6.0. If it is longer than 256 bytes, the server keeps only the first 256.",
                       "type": "string"
                     }
                   },
@@ -7351,7 +8893,7 @@
                       ]
                     },
                     "kind": {
-                      "description": "How the server identified the client: 'peer' (Unix socket credentials), 'windows_peer' (named pipe credentials), 'tailscale' (a Tailscale login), or 'anonymous' (not identified). Show a kind you don't know by its name.",
+                      "description": "How the server identified the client: 'peer' (Unix socket credentials), 'windows_peer' (named pipe credentials), 'tailscale' (a Tailscale login), 'paired_device' (a paired device), or 'anonymous' (not identified). Show a kind you don't know by its name.",
                       "type": "string"
                     },
                     "login_name": {
@@ -7398,7 +8940,7 @@
                       ]
                     },
                     "transport": {
-                      "description": "How the client first reached Rex: 'unix', 'named_pipe', 'tcp', or 'tailscale'. A login server passes it on unchanged.",
+                      "description": "How the client first reached Rex: 'unix', 'named_pipe', 'tcp', 'tailscale', or 'pairing'. A login server passes it on unchanged. Show a transport you don't know by its name.",
                       "type": "string"
                     },
                     "uid": {
@@ -7638,7 +9180,7 @@
       "validation_notes": [
         "The block and the anchor can be in different windows or layers.",
         "If the block had focus in its window, focus moves with it and its new window becomes active. A detached block doesn't take focus.",
-        "Zoom ends in every window the move changes.",
+        "A zoom follows its block. Moving another block doesn't end it. Moving the zoomed block of the window's layout to a floating layer or another window ends its zoom. A zoomed block that keeps focus in a floating layer stays zoomed.",
         "If the move empties a floating layer, the server removes it. If it empties a whole window, the server closes the window. A window's layout that empties while the window still has floating layers stays, with the same `layer_id`.",
         "Apart from the two splits named in the result, every split keeps its ID.",
         "If the session doesn't exist, the call fails with `session_not_found`. If `block_id` and `anchor_block_id` are the same, or `ratio` is out of range, it fails with `bad_request`. If either block isn't in the session, or the anchor isn't in a window, it fails with `not_found`.",
@@ -7710,6 +9252,10 @@
             "description": "The flavor of block to create, such as com.superlogical.terminal.shell. block_creator.list lists them.",
             "type": "string"
           },
+          "idempotency_key": {
+            "description": "A key of up to 128 bytes, chosen by the caller, that makes the call safe to retry. A call that repeats the key of an earlier successful call to the same method by the same principal, a short time later, creates nothing and returns the earlier response.",
+            "type": "string"
+          },
           "label": {
             "description": "The block's label, up to 128 characters. Defaults to the flavor's short name, such as shell.",
             "type": "string"
@@ -7759,7 +9305,7 @@
       "validation_notes": [
         "The server passes `options` to the flavor's creator unchanged.",
         "The block starts detached: it runs, sends events, and answers method calls, but no window shows it. `session.move_block` can place it beside a block that is in a window.",
-        "The calling client becomes the block's owner.",
+        "If the calling client is attached to the session, it becomes the block's owner. Otherwise the block has no owner until an attached client claims it with `session.own_block`.",
         "A malformed `flavor` or `label` fails with `bad_request`. A flavor that no creator provides fails with `not_found`.",
         "If the server already has as many blocks as it allows, the call fails with `conflict`."
       ]
@@ -7814,6 +9360,10 @@
           "focus": {
             "description": "Whether to make the window active and focus the first new block. Defaults to false.",
             "type": "boolean"
+          },
+          "idempotency_key": {
+            "description": "A key of up to 128 bytes, chosen by the caller, that makes the call safe to retry. A call that repeats the key of an earlier successful call to the same method by the same principal, a short time later, creates nothing and returns the earlier response.",
+            "type": "string"
           },
           "layout": {
             "description": "The blocks to create in the floating layer and how to arrange them. Each node holds either block, with a flavor and optional options and label, or split, with direction, before, after, and an optional ratio.",
@@ -7889,6 +9439,7 @@
         "In a `split` node, `direction` is `horizontal` to put `before` on the left of `after`, or `vertical` to put it on top. `ratio` is the fraction of the space that `before` gets, greater than 0 and less than 1. It defaults to 0.5.",
         "`layout` always starts new blocks. To move a block that is already in a window's layout into a floating layer, use `session.float_block`.",
         "The new layer starts in front of every other floating layer in the window.",
+        "A zoomed block of the window's layout stays zoomed behind the new layer, whether or not `focus` is set. A zoomed block of another floating layer loses its zoom only if `focus` takes focus from it.",
         "Either the whole layout is created or none of it is. If a block fails to start, the server closes the blocks it already started, and the call fails.",
         "If the session doesn't exist, the call fails with `session_not_found`. If `window_id` names a window that isn't in the session, or no creator provides a `flavor`, it fails with `not_found`. Bad `bounds`, or a malformed `layout` or `flavor`, fail with `bad_request`.",
         "If `window_id` is left out and the session has no windows, the call fails with `conflict`.",
@@ -7918,6 +9469,10 @@
           "focus": {
             "description": "Whether to make the anchor's window active and focus the first new block. Defaults to false.",
             "type": "boolean"
+          },
+          "idempotency_key": {
+            "description": "A key of up to 128 bytes, chosen by the caller, that makes the call safe to retry. A call that repeats the key of an earlier successful call to the same method by the same principal, a short time later, creates nothing and returns the earlier response.",
+            "type": "string"
           },
           "layout": {
             "description": "The blocks to create beside the anchor and how to arrange them. Each node holds either block, with a flavor and optional options and label, or split, with direction, before, after, and an optional ratio.",
@@ -8018,7 +9573,7 @@
         "The server picks the block to split before it starts the new blocks, so a focus change while they start doesn't move the split.",
         "A `block` node in `layout` starts one new block from a `flavor`, such as `com.superlogical.terminal.shell`. A `split` node divides its space in two and holds another node in each of `before` and `after`.",
         "In a `split` node, `direction` is `horizontal` to put `before` on the left of `after`, or `vertical` to put it on top. `ratio` is the fraction of the space that `before` gets, greater than 0 and less than 1. It defaults to 0.5.",
-        "Any zoom in the window ends, whether or not `focus` is set.",
+        "A new split doesn't end a zoom by itself. If `focus` is set, focus moves to the new block, and that ends a zoom as `session.focus_block` describes. Without `focus`, a zoomed block stays zoomed and the new blocks are hidden behind it.",
         "If `anchor_id` is a split ID, the new split takes that split's place. The old split, with everything under it, goes on one side and `layout` on the other. Anchoring a layer's top split makes the new blocks span the whole layer. A layer with one block has no split, so anchor its block instead.",
         "Splits that already existed keep their IDs.",
         "Either the whole layout is created or none of it is. If a block fails to start, the server closes the blocks it already started, and the call fails.",
@@ -8038,6 +9593,10 @@
               "null",
               "boolean"
             ]
+          },
+          "idempotency_key": {
+            "description": "A key of up to 128 bytes, chosen by the caller, that makes the call safe to retry. A call that repeats the key of an earlier successful call to the same method by the same principal, a short time later, creates nothing and returns the earlier response.",
+            "type": "string"
           },
           "layout": {
             "description": "The blocks to create in the window and how to arrange them. Required. Each node holds either block, with a flavor and optional options and label, or split, with direction, before, after, and an optional ratio.",
@@ -8580,7 +10139,7 @@
         "With `focus` set to `true`, the layer is also raised, the block last focused in it takes focus, or its first block, and its window becomes active, all in one revision. This also works on a layer that is already normal and on the tiled layer. `focus` with `minimized`, or on a layer with no blocks, fails with `bad_request` and changes nothing.",
         "`state` must be `normal` or `minimized`. Any other value fails with `bad_request`.",
         "A minimized layer stays in `session.view` with `state` set to `minimized`, its blocks keep running, and it keeps its bounds and its place in the stack. `state` is left out for a normal layer.",
-        "Minimizing the layer that has focus moves focus to the layer used before it, or to the nearest visible pane, and clears zoom. Returning a layer to normal leaves focus where it is. Setting the state the layer already has changes nothing.",
+        "Minimizing the layer that has focus moves focus to the layer used before it, or to the nearest visible pane. That ends a zoom in the layer. A zoomed block of the window's layout stays zoomed unless focus lands on a different block of that layout. Returning a layer to normal leaves focus where it is. Setting the state the layer already has changes nothing.",
         "A window must keep a visible pane, so minimizing the layer that holds its last visible panes fails with `bad_request`.",
         "If the session doesn't exist, the call fails with `session_not_found`. If `layer_id` names no layer in the session, it fails with `not_found`."
       ]
@@ -8694,7 +10253,85 @@
         "Both blocks must be in a window. They can be in different windows or layers.",
         "Only the two blocks move. Splits, their sizes and IDs, floating layers, and the window order stay the same.",
         "If one of the blocks has focus in the active window, focus follows it to its new place, and that place's window becomes active.",
+        "A zoom follows its block, so the other block doesn't take it over. A zoomed block stays zoomed if it is still where its zoom allows: in the window's layout for that zoom, or focused in a floating layer. Otherwise the zoom ends.",
         "If the session doesn't exist, the call fails with `session_not_found`. If `block_id` and `other_block_id` are the same, it fails with `bad_request`. If either block isn't in any window, including a detached block, it fails with `not_found`."
+      ]
+    },
+    {
+      "description": "Move a window, with its blocks still running, to another session.",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "before_window_id": {
+            "description": "The window in the destination session to place it just before. Leave it out to put the window at the end.",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "focus": {
+            "description": "Whether to make the window the destination session's active window. Defaults to false. A session with no active window always makes it active.",
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "session_id": {
+            "description": "The session that holds the window.",
+            "type": "string"
+          },
+          "to_session_id": {
+            "description": "The session to move the window to. It must be a different session.",
+            "type": "string"
+          },
+          "window_id": {
+            "description": "The window to move.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "window_id",
+          "to_session_id"
+        ],
+        "type": "object"
+      },
+      "invoke": {
+        "method": "session.transfer_window"
+      },
+      "name": "session.transfer_window",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "description": "The revision of the session the window left, after it left.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "to_revision": {
+            "description": "The revision of the destination session, after the window arrived.",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "to_revision"
+        ],
+        "type": "object"
+      },
+      "request_example": "{\n  \"session_id\": \"session:01234567-89ab-cdef-0123-456789abcde1\",\n  \"window_id\": \"window:01234567-89ab-cdef-0123-456789abcde3\",\n  \"to_session_id\": \"session:01234567-89ab-cdef-0123-456789abcde2\"\n}",
+      "response_example": "{\"revision\": 42, \"to_revision\": 7}",
+      "validation_notes": [
+        "The window keeps its ID, label, layout, focused block and zoom, and its blocks keep their IDs and go on running. A terminal keeps its program and its scrollback.",
+        "The session the window leaves sends `window_closed` and a `block_closed` for each block, as if the window had closed. The destination sends a `block_created` for each block and then `window_created`. A client that is attached to both sees the same IDs close in one and open in the other.",
+        "Streams opened on the window's blocks through the session it left end. Open them again through the destination session.",
+        "The calling client becomes the owner of the blocks if it is attached to the destination session. Otherwise they have no owner until a client claims them.",
+        "A program already running in a terminal keeps the `REX_SESSION` value it started with, which names the session the window left.",
+        "If the window's session has no other window, it is left with none, as after `session.close_window`.",
+        "To reorder windows within one session, use `session.move_window`. If `to_session_id` equals `session_id`, the call fails with `bad_request`.",
+        "If the destination already has its maximum number of windows, or a block of the window is still starting or is being moved by another call, the call fails with `conflict` and the window stays where it is.",
+        "If either session doesn't exist, the call fails with `session_not_found`, and the message says which one. If `window_id` isn't in the session, or `before_window_id` isn't in the destination, it fails with `not_found`."
       ]
     },
     {
@@ -8731,7 +10368,7 @@
             "type": "string"
           },
           "revision": {
-            "description": "The view's revision. It goes up by one with every change, so a larger revision is a newer view of the session.",
+            "description": "The view's revision. A larger revision is a newer view of the session, even across a server restart. It goes up by one with each change, and jumps ahead when a restarted server restores the session.",
             "minimum": 0,
             "type": "integer"
           },
@@ -8920,6 +10557,13 @@
                     "array"
                   ]
                 },
+                "tiled_zoomed_block_id": {
+                  "description": "The block of the tiled layer zoomed to fill the window, if any. Focus can be on it or in a floating layer. Draw it over the whole window, behind the floating layers. Layouts keep their normal sizes.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "window_id": {
                   "description": "The window's ID.",
                   "type": [
@@ -8928,7 +10572,7 @@
                   ]
                 },
                 "zoomed_block_id": {
-                  "description": "The block zoomed to fill the window, if any. Layouts keep their normal sizes, so draw this block over the whole window.",
+                  "description": "The focused block, if it is zoomed to fill the window. If it equals tiled_zoomed_block_id, draw it as that field says. Otherwise it is in a floating layer, so draw it over the whole window, in front of every layer. Layouts keep their normal sizes.",
                   "type": [
                     "string",
                     "null"
@@ -9034,7 +10678,9 @@
       "response_example": "{\n  \"block_id\": \"block:<uuid>\",\n  \"zoomed\": true,\n  \"revision\": 42\n}",
       "validation_notes": [
         "With `block_id`, the server first focuses the block and makes its window active, as `session.focus_block` does. With `window_id`, focus and the active window don't change.",
-        "Zoom changes only what is shown. The layout stays the same, and the zoom ends when focus moves to another block in the window.",
+        "A window has two zooms, one for its layout and one for its floating layers, and both can be on at once. The call changes the one for the layer the block is in. `session.view` reports them as `tiled_zoomed_block_id` and `zoomed_block_id`.",
+        "A zoomed block of the window's layout is shown behind the floating layers. It stays zoomed while a floating layer has focus, and the zoom ends when focus moves to a different block of the layout. A zoomed block of a floating layer is shown in front of everything, and its zoom ends when focus moves to any other block.",
+        "Zoom changes only what is shown. The layout stays the same. A change to a layout, such as a new split, doesn't end a zoom unless it moves focus as above or takes the zoomed block out of the window's layout.",
         "If the session doesn't exist, the call fails with `session_not_found`. If `block_id` names a block that isn't in any window, or `window_id` names a window that isn't in the session, it fails with `not_found`. Sending both fails with `bad_request`.",
         "If both `block_id` and `window_id` are left out and the session has no windows, the call fails with `conflict`."
       ]
@@ -9046,10 +10692,10 @@
         "properties": {
           "context": {
             "additionalProperties": false,
-            "description": "Where the caller is. Only session_id is used: without scope.session, windows and blocks come from that session.",
+            "description": "Where the caller is. Only the caller's session is used, found from block_id or session_id as in target.resolve. Without scope.session, windows and blocks come from that session.",
             "properties": {
               "block_id": {
-                "description": "The caller's block, such as the terminal a script runs in. In target.resolve, empty block and window queries default to it and its window.",
+                "description": "The caller's block, such as the terminal a script runs in. The session that holds it is the caller's session, even if session_id names another. In target.resolve, empty block and window queries default to it and its window.",
                 "type": "string"
               },
               "client_id": {
@@ -9057,7 +10703,7 @@
                 "type": "string"
               },
               "session_id": {
-                "description": "The caller's session. Without scope.session, windows and blocks are searched only in this session, and an empty session query selects it.",
+                "description": "The caller's session. It's used only when block_id is left out or no longer names an open block. Without scope.session, windows and blocks are searched only in the caller's session, and an empty session query selects it.",
                 "type": "string"
               }
             },
@@ -9085,7 +10731,7 @@
             "description": "Limits completion to one session, or block completion to one window, as in target.resolve.",
             "properties": {
               "session": {
-                "description": "The session to search in, named by ID, label, or the end of its ID. A client search then covers only clients attached to it.",
+                "description": "The session to search in, named by ID, label, or the end of its ID. The full ID of a block, such as $REX_BLOCK, names the session that holds it. A client search then covers only clients attached to it.",
                 "type": "string"
               },
               "window": {
@@ -9187,10 +10833,10 @@
         ],
         "type": "object"
       },
-      "request_example": "{\n  \"kinds\": [\"block\", \"window\"],\n  \"prefix\": \"s\",\n  \"context\": { \"session_id\": \"session:<uuid>\" }\n}",
+      "request_example": "{\n  \"kinds\": [\"block\", \"window\"],\n  \"prefix\": \"s\",\n  \"context\": { \"block_id\": \"block:<uuid>\" }\n}",
       "response_example": "{\n  \"completions\": [\n    {\n      \"value\": \"shell\",\n      \"form\": \"label\",\n      \"target\": {\n        \"kind\": \"block\",\n        \"session_id\": \"session:<uuid>\",\n        \"window_id\": \"window:01234567-89ab-cdef-0123-456789abcde1\",\n        \"block_id\": \"block:<uuid>\",\n        \"label\": \"shell\",\n        \"where\": \"window 1\"\n      }\n    },\n    {\n      \"value\": \"server\",\n      \"form\": \"label\",\n      \"target\": {\n        \"kind\": \"window\",\n        \"session_id\": \"session:<uuid>\",\n        \"window_id\": \"window:01234567-89ab-cdef-0123-456789abcde2\",\n        \"label\": \"server\",\n        \"ordinal\": 2\n      }\n    }\n  ]\n}",
       "validation_notes": [
-        "`kinds`, `scope`, and `context.session_id` choose what to search the same way as in `target.resolve`, and the call fails with `bad_request` in the same cases.",
+        "`kinds`, `scope`, and `context` choose what to search the same way as in `target.resolve`, and the call fails with `bad_request` in the same cases. Only the caller's session is taken from `context`.",
         "`prefix` matches the start of labels, ignoring case, and label completions keep the label's own case. White space around `prefix` is ignored. A control character inside it, such as a tab, fails the call with `bad_request`.",
         "Windows also match by position, so the prefix `1` matches windows 1, 10, 11, and so on. An empty prefix matches every position.",
         "An empty prefix, or one made only of hexadecimal digits, also matches the start of short IDs. A short ID is the last six hexadecimal digits of an ID, such as `12bef5`, and `target.resolve` accepts it as the end of an ID.",
@@ -9211,7 +10857,7 @@
             "description": "Where the caller is, such as the terminal a script runs in. IDs in it that no longer exist are ignored.",
             "properties": {
               "block_id": {
-                "description": "The caller's block, such as the terminal a script runs in. In target.resolve, empty block and window queries default to it and its window.",
+                "description": "The caller's block, such as the terminal a script runs in. The session that holds it is the caller's session, even if session_id names another. In target.resolve, empty block and window queries default to it and its window.",
                 "type": "string"
               },
               "client_id": {
@@ -9219,7 +10865,7 @@
                 "type": "string"
               },
               "session_id": {
-                "description": "The caller's session. Without scope.session, windows and blocks are searched only in this session, and an empty session query selects it.",
+                "description": "The caller's session. It's used only when block_id is left out or no longer names an open block. Without scope.session, windows and blocks are searched only in the caller's session, and an empty session query selects it.",
                 "type": "string"
               }
             },
@@ -9239,7 +10885,7 @@
             ]
           },
           "queries": {
-            "description": "The names to look up. Each is a full ID, a label, a window position, the end of an ID, or an empty string for the default.",
+            "description": "The names to look up. Each is a full ID, a label, a window position, the end of an ID, or an empty string for the default. When kinds includes session but not block, the full ID of a block names the session that holds it.",
             "items": {
               "type": "string"
             },
@@ -9253,7 +10899,7 @@
             "description": "Limits the search to one session, or a block search to one window. Not allowed when kinds includes session.",
             "properties": {
               "session": {
-                "description": "The session to search in, named by ID, label, or the end of its ID. A client search then covers only clients attached to it.",
+                "description": "The session to search in, named by ID, label, or the end of its ID. The full ID of a block, such as $REX_BLOCK, names the session that holds it. A client search then covers only clients attached to it.",
                 "type": "string"
               },
               "window": {
@@ -9417,13 +11063,14 @@
         "Send at least one query, or the call fails with `bad_request`. Each query gets one entry in `results`, in the same order. A query that matches nothing or several things doesn't fail the call: its `status` is `not_found` or `ambiguous`.",
         "The server tries each query in four steps and stops at the first step that matches anything: full ID, label (ignoring case), window position, then the end of an ID (4 to 32 hexadecimal digits). So a window labeled `2` wins over the second window. If the winning step matches more than one thing, the result is `ambiguous`.",
         "A query that starts like a full ID, such as `block:`, is only tried as a full ID. Its result is `not_found` if the ID is malformed, if `kinds` doesn't include that kind, or if nothing has that ID.",
+        "There's one exception. When `kinds` includes `session` but not `block`, the full ID of a block, such as `$REX_BLOCK`, names the session that holds the block. Every session is searched, even if the context names a different one. `scope.session` accepts a block ID the same way. If no open block has the ID, the result is `not_found`. A block that is closing doesn't count. Only a full block ID works this way. A block's label or the end of its ID never names a session.",
         "Only windows have positions. `1` is the first window in its session, in the order Rex.app shows them as tabs. When several sessions are searched, a position can match a window in each one.",
         "When `kinds` lists more than one kind, one query can match different kinds of things, such as a session and a window with the same label. The result is then `ambiguous`, and each candidate's `kind` says what it is.",
-        "Without `scope.session`, windows and blocks are searched only in the session named by `context.session_id`. If that's left out or the session no longer exists, every session is searched. This applies to full IDs too, so the full ID of a block in another session is `not_found`.",
+        "Without `scope.session`, windows and blocks are searched only in the caller's session. That's the session that holds `context.block_id`, if the block is open, or else the session named by `context.session_id`. The block comes first because it stays with its window when the window moves to another session, while a saved session ID keeps naming the old one. If neither applies, every session is searched. This applies to full IDs too, so a window or block query for the full ID of a block in another session is `not_found`.",
         "If a scope matches nothing or several things, every result gets that `not_found` or `ambiguous` status, and its `reason` says which scope failed. For an ambiguous scope, `candidates` lists what the scope could mean.",
         "An empty query, or one of only spaces, asks for a default, such as the block a script runs in. When `kinds` lists several kinds, an empty query gets the default for the most specific one: block, then window, then session.",
-        "An empty session query selects `context.session_id`, or the only session if there's just one. With no sessions it's `not_found`, and with several it's `ambiguous`.",
-        "An empty window query selects the window that holds `context.block_id`, or else the active window of the session being searched. If several sessions are searched, it's `ambiguous` even with `context.block_id` set, and `candidates` lists the sessions to choose from.",
+        "An empty session query selects the caller's session, or the only session if there's just one. With no sessions it's `not_found`, and with several it's `ambiguous`.",
+        "An empty window query selects the window that holds `context.block_id`. If that block isn't set or is detached, it selects the active window of the session being searched. If several sessions are searched, because neither `scope.session` nor the context names one, it's `ambiguous`, and `candidates` lists the sessions to choose from.",
         "An empty block query selects `context.block_id` if that block is among those searched. Otherwise it selects the focused block of the window an empty window query would choose. With `scope.window`, it ignores `context.block_id` and selects that window's focused block.",
         "Block searches include detached blocks, which are running but aren't placed in any window. `scope.window` leaves them out. A block's `where` reads `window 2` or `detached`. When several sessions are searched, it names the session too, as in `window 2 of work`, and a window's `where` reads `in work`.",
         "To look up a connected client, such as Rex.app, set `kinds` to `[\"client\"]`. A client query matches a full ID, a label, or the end of an ID, since clients have no positions. Every connected client is searched, unless `scope.session` limits the search to clients attached to that session.",

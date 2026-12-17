@@ -190,6 +190,18 @@ editor at the new key's fingerprint and Trust.
   and from Paste while the clipboard holds a file. The pane gets their paths, as a file dropped on
   a desktop terminal does. While they go out, a pill at the bottom of the terminal shows the
   progress and a button that stops it.
+- Get files in the actions sheet opens the computer's folders, starting where the pane's program
+  is. Folders come first, and hidden entries last in a quieter colour, so they can be picked
+  without a setting to show them. A tap on a file saves it to the phone's Downloads, with the same
+  pill, and a toast says when it is saved.
+- A long press on a web link offers Open on host network next to Open link. It opens the page in
+  Rax's own browser, whose requests leave from the computer, so `localhost` and names that only the
+  computer's network knows load. The browser has the address, Reload and Close, and nothing else.
+  A page that does not load is replaced by one line that names the address and the computer, with
+  Retry. A certificate the phone does not trust asks before the page opens, because development
+  servers often have one that only the computer trusts.
+- Both are left out when the connected Rex is too old for them, and Open on host network also when
+  the phone's WebView takes no proxy from an app.
 
 ## A wide screen
 

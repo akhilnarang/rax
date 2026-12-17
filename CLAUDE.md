@@ -26,7 +26,8 @@ pane on it. Anything that changes state runs against the isolated test server
 - `:rex`: the Rex protocol client in plain Kotlin, with no Android code. `RexClient` is the control
   connection, `RexHost` keeps one server's state current from its events, `TerminalStream` is one
   pane's data connection, and `StreamParser` splits that stream into snapshot, output and Rex's
-  in-band messages.
+  in-band messages. `ByteStream` carries files each way, and `HostProxy` is an HTTP proxy whose
+  connections leave from the computer, through Rex's tunnel blocks.
 - `:tailnet`: Rax's Go library, bound with gomobile: its own Tailscale node (`tsnet`), so Rax reaches
   tailnet hosts without the Tailscale app and without a VPN, and its SSH client for `ssh://` hosts.
   `tailnet/README.md` describes it in detail.
@@ -46,6 +47,10 @@ output. `:ghostty` restores the snapshot into an emulator and draws it. While th
 on screen the phone owns it, so its size applies, and it releases the pane when it leaves.
 Connections stay up while Rax is in the foreground, and in the background only while background
 alerts are on, which runs a foreground service.
+
+A web link in a pane can open in Rax's own browser, a WebView whose requests go through a
+`HostProxy` and leave from the computer, so the computer's `localhost` and the names of its network
+load on the phone.
 
 A host with an `ssh://` address gets an `SshLink`: one SSH connection that carries the control
 WebSocket and each pane's data WebSocket as separate channels to Rex's socket on the computer, the

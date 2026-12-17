@@ -19,6 +19,7 @@ import websockets
 API_REVISION = 11
 CONTROL_SUBPROTOCOL = "rex.control.v1"
 TERMINAL_SUBPROTOCOL = "rex.data.terminal.v1"
+BYTES_SUBPROTOCOL = "rex.data.bytes.v1"
 
 
 class Capture:
@@ -240,3 +241,11 @@ class DataStream:
 
     def drop(self):
         self.ws.transport.abort()
+
+
+async def open_bytes(base_url, ticket):
+    """Opens a rex.data.bytes.v1 data connection with a ticket. Returns the socket and the handshake reply."""
+    ws = await websockets.connect(base_url.rstrip("/").replace("http", "ws", 1) + "/api/data",
+                                  subprotocols=[BYTES_SUBPROTOCOL], compression=None, max_size=None)
+    await ws.send(bytes([HELLO]) + decode_ticket(ticket))
+    return ws, await ws.recv()
