@@ -343,8 +343,9 @@ internal class TerminalController(
 
     private fun updateFrame(frameTimeNanos: Long): FrameResult {
         val session = session ?: return FrameResult.UNCHANGED
-        // The resize holds the terminal and requests a frame when it is done.
-        if (session.isResizing) return FrameResult.UNCHANGED
+        // The resize holds the terminal and requests a frame when it is done. A terminal that waits for its size asks
+        // for a frame once it has it.
+        if (session.isResizing || session.awaitsHostSize) return FrameResult.UNCHANGED
         autoScrollSelection(frameTimeNanos)
         return session.withTerminal { terminal ->
             if (deferForSyncOutput(terminal)) {

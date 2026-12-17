@@ -2,7 +2,9 @@ package io.github.xchacha20_poly1305.libghostty
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -17,6 +19,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class GhosttyTerminalSessionTest {
 
     // The session posts to the main thread, which a JVM test does not have.
@@ -115,6 +118,50 @@ class GhosttyTerminalSessionTest {
                 } finally {
                     session.close()
                     // Lets the close run on the main thread before it stops.
+                    yield()
+                }
+            }
+        } finally {
+            executor.shutdown()
+        }
+    }
+
+    @Test
+    fun terminalSizedByItsTransportChangesSizeOnlyWhereTheTransportSays() {
+        val executor = Executors.newSingleThreadExecutor()
+        val main = executor.asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        try {
+            runBlocking(main) {
+                val session = GhosttyTerminalSession(
+                    GhosttyTerminalSession.Options(columns = 120, rows = 40, sizeFromTransport = true),
+                )
+                try {
+                    val transport = RecordingTransport()
+                    session.transport = transport
+                    fun grid() = GhosttyRenderState().also { state -> session.withTerminal { state.update(it) } }
+                        .let { it.columns to it.rows }
+
+                    // The host's size goes to the transport, and the terminal keeps the program's.
+                    session.resizeInBackground(50, 20, 9, 18) {}
+                    assertEquals(listOf("resize 50x20"), transport.events)
+                    assertEquals(120 to 40, grid())
+                    assertTrue(session.awaitsHostSize)
+
+                    session.feed("a".repeat(100) + "\r\n")
+                    session.resizeFromTransport(50, 20)
+                    assertEquals(50 to 20, grid())
+                    assertFalse(session.awaitsHostSize)
+
+                    // Another device's size applies as well, and the transport is not told it as the host's.
+                    session.resizeFromTransport(120, 40)
+                    assertEquals(120 to 40, grid())
+                    session.resizeInBackground(50, 20, 9, 18) {}
+                    delay(250)
+                    assertEquals(120 to 40, grid())
+                    assertEquals(listOf("resize 50x20"), transport.events)
+                } finally {
+                    session.close()
                     yield()
                 }
             }

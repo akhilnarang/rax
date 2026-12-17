@@ -169,6 +169,14 @@ A pane has one owner, and the owner's size applies. The phone takes the pane whi
 (`session.own_block` with `mode: take`) and releases it when it leaves (`session.disown_block`), so
 the desktop gets its own size back.
 
+- Every client's data stream gets a `resize` message at the point of the output where the pane's
+  size changes, and one right after each snapshot. The output after it is laid out for that size,
+  so Rax's emulator changes size there and nowhere else (see `pane-pipeline`). Changing the
+  emulator's size when the phone asks for one, before Rex applied it, leaves rows on screen that
+  Rex does not have.
+- When the phone releases a pane, the pane goes to the client that claimed it most recently before,
+  and that client's size applies. The phone's stream stays open for 30 s, and the emulator follows
+  the sizes it reports.
 - When the view's revision moves past the revision at which Rax took the pane and the pane's
   `owner` is another client, another device took it. Rax stops sizing it and offers "Use here".
 - A release must still reach Rex after the terminal screen is gone, because a client that resumes

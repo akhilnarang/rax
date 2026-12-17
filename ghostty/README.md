@@ -23,6 +23,11 @@ MIT, see `LICENSE`), Kotlin bindings for Ghostty's libghostty-vt, with these cha
 - A resize from `GhosttyTerminal` that changes the column count rewraps the scrollback on a
   background thread (`GhosttyTerminalSession.resizeInBackground`). The last frame stays on screen
   until it is done, and the transport gets the size after the terminal has it.
+- With `GhosttyTerminalSession.Options.sizeFromTransport`, the program's side decides the
+  terminal's size, as when another program sizes the same terminal. A size from `GhosttyTerminal`
+  then goes to the transport only, and the terminal changes size through
+  `GhosttyTerminalSession.resizeFromTransport`, which the transport's owner calls at the point of
+  the output where the size applies.
 - `GhosttyJumpToBottomButton` shows while `GhosttyTerminalState.followsBottom` is false, also
   after a small scroll that only moves the newest rows back under the bottom padding.
 - A touch scroll or fling through the scrollback follows the finger by pixels: the viewport moves

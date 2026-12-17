@@ -46,7 +46,11 @@ class TerminalStream(
         class Started(val snapshot: ByteArray?) : Event
         /** Program output. [receivedAt] is when it arrived, on the [System.nanoTime] clock. */
         class Output(val bytes: ByteArray, val receivedAt: Long) : Event
-        data class Resize(val columns: Int, val rows: Int, val owner: String?) : Event
+        /**
+         * The pane has this size from here on in its output, which [owner] gave it, a client's ID or null. It
+         * comes after each snapshot and then at each change. [receivedAt] is as for [Output].
+         */
+        data class Resize(val columns: Int, val rows: Int, val owner: String?, val receivedAt: Long) : Event
         data class Exited(val code: Int) : Event
         /** The connection is down and being retried; what is on screen stays. */
         data object Interrupted : Event
@@ -192,7 +196,7 @@ class TerminalStream(
                                     when (part) {
                                         is StreamPart.Snapshot -> Event.Started(part.bytes)
                                         is StreamPart.Output -> Event.Output(part.bytes, m.receivedAt)
-                                        is StreamPart.Resize -> Event.Resize(part.columns, part.rows, part.owner)
+                                        is StreamPart.Resize -> Event.Resize(part.columns, part.rows, part.owner, m.receivedAt)
                                         is StreamPart.Exited -> Event.Exited(part.code)
                                     },
                                 )

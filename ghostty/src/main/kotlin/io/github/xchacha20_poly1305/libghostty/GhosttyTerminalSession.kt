@@ -47,6 +47,12 @@ public class GhosttyTerminalSession private constructor(
          * reads are then denied without asking, and only what the user types reaches the [Transport].
          */
         public val repliesToProgram: Boolean = true,
+        /**
+         * Whether the transport decides the terminal's size, as it does for a program that runs on a computer
+         * which other devices show too. A size from the host then goes to the transport only, and the terminal
+         * changes size through [resizeFromTransport], at the point of the output where the program's size did.
+         */
+        public val sizeFromTransport: Boolean = false,
     ) {
         init {
             require(columns >= 1) { "columns must be >= 1" }
@@ -127,7 +133,7 @@ public class GhosttyTerminalSession private constructor(
     public var transport: Transport? = null
         set(value) {
             field = value
-            if (value != null && columns > 0 && rows > 0) {
+            if (value != null && wantedColumns > 0 && wantedRows > 0) {
                 sentColumns = 0
                 sentRows = 0
                 sentCellWidthPixels = 0
@@ -176,6 +182,14 @@ public class GhosttyTerminalSession private constructor(
     private var cellWidthPixels = 0
     private var cellHeightPixels = 0
 
+    private val sizeFromTransport = options.sizeFromTransport
+
+    /** The size the host asked for last, which the transport is told. [columns] and [rows] are the terminal's. */
+    private var wantedColumns = 0
+    private var wantedRows = 0
+    private var wantedCellWidthPixels = 0
+    private var wantedCellHeightPixels = 0
+
     private var sentColumns = 0
     private var sentRows = 0
     private var sentCellWidthPixels = 0
@@ -190,6 +204,19 @@ public class GhosttyTerminalSession private constructor(
 
     /** Runs once the resize of [resizeInBackground] that is under way is done. */
     private var onResized: (() -> Unit)? = null
+
+    /** The resize on [resizeThread] that is under way, or the last one. */
+    private var resizing: Job? = null
+
+    /**
+     * Whether the host leaves the terminal undrawn: a terminal sized by its transport starts with the size of the
+     * program's other screen, and waits up to [SIZE_WAIT] after it got a host for the transport to give it the
+     * host's size. A screen laid out for another size then does not show first.
+     */
+    @Volatile
+    internal var awaitsHostSize: Boolean = options.sizeFromTransport
+        private set
+    private var sizeWait: Job? = null
 
     /**
      * Whether a resize from [resizeInBackground] still runs. It holds the terminal, so a call that needs the
@@ -207,6 +234,12 @@ public class GhosttyTerminalSession private constructor(
     public fun attach(host: GhosttyTerminalHost) {
         check(this.host == null || this.host === host) { "session is already attached to another host" }
         this.host = host
+        if (awaitsHostSize && sizeWait == null) {
+            sizeWait = mainScope.launch {
+                delay(SIZE_WAIT)
+                hostSizeArrived()
+            }
+        }
     }
 
     public fun detach(host: GhosttyTerminalHost) {
@@ -371,8 +404,37 @@ public class GhosttyTerminalSession private constructor(
         ?.toString(Charsets.UTF_8)
 
     public fun resize(columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {
-        resizeTerminal(columns, rows, cellWidthPixels, cellHeightPixels)
+        wantedColumns = columns
+        wantedRows = rows
+        wantedCellWidthPixels = cellWidthPixels
+        wantedCellHeightPixels = cellHeightPixels
+        if (!sizeFromTransport) {
+            resizeTerminal(columns, rows, cellWidthPixels, cellHeightPixels)
+        } else if (columns == this.columns && rows == this.rows) {
+            // The grid stays, so this only gives the terminal the host's cell size.
+            resizeTerminal(columns, rows, cellWidthPixels, cellHeightPixels)
+            hostSizeArrived()
+        }
         scheduleTransportResize()
+    }
+
+    /**
+     * Gives a terminal sized by its transport the size its program has from this point of its output on. Output
+     * fed before the call was made for the size before, and output fed after it returns is made for this one, so
+     * call it between them. The transport is not told the size, since it came from there.
+     */
+    public suspend fun resizeFromTransport(columns: Int, rows: Int): Unit = withContext(Dispatchers.Main) {
+        if (takeSize(columns, rows, wantedCellWidthPixels, wantedCellHeightPixels) && !isResizing) resizeToTakenSize()
+        resizing?.join()
+        if (columns == wantedColumns && rows == wantedRows) hostSizeArrived()
+        host?.onTerminalChanged()
+    }
+
+    private fun hostSizeArrived() {
+        if (!awaitsHostSize) return
+        awaitsHostSize = false
+        sizeWait?.cancel()
+        host?.onTerminalChanged()
     }
 
     /**
@@ -388,10 +450,14 @@ public class GhosttyTerminalSession private constructor(
         cellHeightPixels: Int,
         onResized: () -> Unit,
     ) {
-        if (!isResizing && columns == this.columns) {
+        if (sizeFromTransport || (!isResizing && columns == this.columns)) {
             resize(columns, rows, cellWidthPixels, cellHeightPixels)
             return
         }
+        wantedColumns = columns
+        wantedRows = rows
+        wantedCellWidthPixels = cellWidthPixels
+        wantedCellHeightPixels = cellHeightPixels
         if (!takeSize(columns, rows, cellWidthPixels, cellHeightPixels)) return
         // The transport gets the size after the terminal has it.
         resizeSend?.cancel()
@@ -404,7 +470,7 @@ public class GhosttyTerminalSession private constructor(
     /** Resizes the terminal on [resizeThread] to the size [takeSize] recorded, and again while that size changed. */
     private fun resizeToTakenSize() {
         isResizing = true
-        mainScope.launch(start = CoroutineStart.UNDISPATCHED) {
+        resizing = mainScope.launch(start = CoroutineStart.UNDISPATCHED) {
             var report: ByteArray? = null
             try {
                 do {
@@ -456,7 +522,7 @@ public class GhosttyTerminalSession private constructor(
         // zsh erases its end-of-line mark by printing COLUMNS-1 spaces and a
         // carriage return, so a prompt printed before the shell learns the
         // real width leaves the mark on screen.
-        if (columns != sentColumns) {
+        if (wantedColumns != sentColumns) {
             sendTransportResize()
             return
         }
@@ -469,6 +535,10 @@ public class GhosttyTerminalSession private constructor(
 
     private fun sendTransportResize() {
         val currentTransport = transport ?: return
+        val columns = wantedColumns
+        val rows = wantedRows
+        val cellWidthPixels = wantedCellWidthPixels
+        val cellHeightPixels = wantedCellHeightPixels
         if (columns == sentColumns
             && rows == sentRows
             && cellWidthPixels == sentCellWidthPixels
@@ -594,6 +664,7 @@ public class GhosttyTerminalSession private constructor(
             return session
         }
         private val RESIZE_SEND_DEBOUNCE = 100.milliseconds
+        private val SIZE_WAIT = 500.milliseconds
         private const val FEED_CHUNK_BYTES = 64 * 1024
 
         /** OSC 7 reports a `file://host/path` URL; anything else is shown as is. */

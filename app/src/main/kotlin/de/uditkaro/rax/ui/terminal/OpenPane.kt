@@ -14,11 +14,11 @@ import de.uditkaro.rax.rex.TerminalStream
 import de.uditkaro.rax.ui.home.Link
 import de.uditkaro.rax.ui.home.Need
 import io.github.xchacha20_poly1305.libghostty.GhosttyTerminalSession
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
@@ -132,20 +132,45 @@ class OpenPane internal constructor(
         theme?.let(paneInput::setTheme)
         // Keys typed on the last screen while the stream comes back go out on the new connection.
         _session.value?.transport = transport(paneInput)
+        val feed = Feed(paneInput)
         streamJob = scope.launch(terminalThread) {
-            TerminalStream(rex, sessionId, blockId).events().collect { e -> onStreamEvent(e, paneInput) }
+            try {
+                TerminalStream(rex, sessionId, blockId).events().collect { e -> onStreamEvent(e, feed) }
+            } finally {
+                withContext(NonCancellable) { drop(feed) }
+            }
         }
     }
 
-    private suspend fun onStreamEvent(e: TerminalStream.Event, paneInput: PaneInput) {
+    /**
+     * One stream's emulator: the stream's output and sizes go to [session], which shows once it has the size this
+     * device asked Rex for. Read and written on [terminalThread].
+     */
+    private class Feed(val input: PaneInput) {
+        var session: GhosttyTerminalSession? = null
+
+        /** The size [session] waits for before it shows. */
+        var awaited: PaneSize? = null
+
+        /** Shows [session] when Rex does not give it the [awaited] size in time. */
+        var wait: Job? = null
+        var shown = false
+    }
+
+    private suspend fun onStreamEvent(e: TerminalStream.Event, feed: Feed) {
         if (e !is TerminalStream.Event.Interrupted && e !is TerminalStream.Event.Closed) {
             lastProgress = SystemClock.elapsedRealtime()
         }
         when (e) {
             is TerminalStream.Event.Loading -> loaded.value = e.bytes
-            is TerminalStream.Event.Started -> show(e.snapshot, paneInput)
-            is TerminalStream.Event.Output -> if (e.receivedAt >= drawnUntil) _session.value?.feedOutput(e.bytes)
-            is TerminalStream.Event.Resize, is TerminalStream.Event.Exited -> Unit
+            is TerminalStream.Event.Started -> show(e.snapshot, feed)
+            is TerminalStream.Event.Output -> if (e.receivedAt >= drawnUntil) feed.session?.feedOutput(e.bytes)
+            is TerminalStream.Event.Resize -> if (e.receivedAt >= drawnUntil) {
+                // The output that follows is made for this size, also when another device gave the pane that size.
+                feed.session?.resizeFromTransport(e.columns, e.rows)
+                if (feed.awaited?.let { it.columns == e.columns && it.rows == e.rows } == true) reveal(feed)
+            }
+            is TerminalStream.Event.Exited -> Unit
             TerminalStream.Event.Interrupted -> {
                 // A stream that drops after a quiet time gets the whole stall time to come back.
                 if (_status.value == PaneStatus.Live) lastProgress = SystemClock.elapsedRealtime()
@@ -160,40 +185,72 @@ class OpenPane internal constructor(
         }
     }
 
-    /** Makes the emulator for a stream that starts with [snapshot], and shows it. */
-    private suspend fun show(snapshot: ByteArray?, paneInput: PaneInput) {
+    /**
+     * Makes the emulator for a stream that starts with [snapshot]. The emulator has the pane's size on Rex, and Rex
+     * gives the pane this device's size at a later point of the output. The emulator shows once it has that size, so
+     * the screen before stays until then, and no screen laid out for the desktop shows first.
+     */
+    private suspend fun show(snapshot: ByteArray?, feed: Feed) {
         val restored = snapshot?.let { GhosttyTerminalSession.restore(it, options()) }
         if (snapshot != null && restored == null) {
             Log.w(TAG, "snapshot did not restore, ${snapshot.size} bytes; redrawing from the screen")
         }
         drawnUntil = Long.MIN_VALUE
+        // A stream that starts over can leave an emulator that did not show.
+        drop(feed)
         val session = restored ?: redrawn() ?: run {
             // Without Rex's screen the pane would stay blank until the program draws again.
             _status.value = PaneStatus.Failed
             currentCoroutineContext().job.cancel()
             return
         }
-        var swapped = false
-        try {
-            // Rewrapping a long scrollback to the screen's grid takes a while; doing it here, before the
-            // emulator shows, keeps it off the main thread.
-            (grid ?: startGrid())?.let { session.resize(it.columns, it.rows, it.cellWidth, it.cellHeight) }
-            session.transport = transport(paneInput)
-            // A new data connection can come from a new client, which starts with Rex's colours.
-            theme?.let(paneInput::setTheme)
-            withContext(Dispatchers.Main) {
-                val old = _session.value
-                _session.value = session
-                old?.close()
-                swapped = true
-            }
-        } catch (c: CancellationException) {
-            // The pane left the screen before it could show.
-            if (!swapped) session.close()
-            throw c
+        feed.session = session
+        val wanted = grid ?: startGrid()
+        wanted?.let { session.resize(it.columns, it.rows, it.cellWidth, it.cellHeight) }
+        // The transport sends Rex that size and takes the pane.
+        session.transport = transport(feed.input)
+        // A new data connection can come from a new client, which starts with Rex's colours.
+        theme?.let(feed.input::setTheme)
+        if (wanted == null) {
+            // The screen works out its size once it has the emulator.
+            reveal(feed)
+            return
+        }
+        feed.awaited = wanted
+        feed.wait = scope.launch(terminalThread) {
+            delay(SIZE_WAIT_MS)
+            feed.wait = null
+            reveal(feed)
+        }
+    }
+
+    /** Shows [feed]'s emulator in place of the one before. */
+    private suspend fun reveal(feed: Feed) {
+        val session = feed.session ?: return
+        if (feed.shown) return
+        feed.shown = true
+        feed.awaited = null
+        feed.wait?.cancel()
+        feed.wait = null
+        withContext(Dispatchers.Main) {
+            val old = _session.value
+            _session.value = session
+            old?.close()
         }
         loaded.value = 0
         _status.value = PaneStatus.Live
+    }
+
+    /** Ends [feed]'s emulator, unless it is the one on screen, which stays as the last screen. */
+    private suspend fun drop(feed: Feed) {
+        feed.wait?.cancel()
+        feed.wait = null
+        feed.awaited = null
+        feed.shown = false
+        val session = feed.session ?: return
+        feed.session = null
+        // On the main thread, where an emulator starts to show.
+        withContext(Dispatchers.Main) { if (_session.value !== session) session.close() }
     }
 
     /**
@@ -235,6 +292,7 @@ class OpenPane internal constructor(
         reportedVersion = "Rax",
         terminfoName = "xterm-256color",
         repliesToProgram = false,
+        sizeFromTransport = true,
     )
 
     private fun transport(paneInput: PaneInput) = object : GhosttyTerminalSession.Transport {
@@ -333,6 +391,9 @@ class OpenPane internal constructor(
 
         /** How long the stream of a pane that is out of sight stays open, like the control connection's grace period. */
         const val HIDDEN_STREAM_MS = 30_000L
+
+        /** How long a new emulator waits for Rex to give the pane this device's size, before it shows as it is. */
+        const val SIZE_WAIT_MS = 1_000L
     }
 }
 

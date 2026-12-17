@@ -55,9 +55,17 @@ can switch panes. A wide screen shows every pane of the tab at once (see "A wide
   `repliesToProgram = false`, so they send only what the user types: Rex's own terminal answers
   terminal queries, and it sends the size (mode 2048) and colour scheme (mode 2031) reports
   itself. The phone sends no focus reports, and it denies clipboard reads without asking.
-- When the terminal's grid changes, the session calls `sendResize`. Rax sends the size, and if the pane is
-  visible and not owned elsewhere, it asks to own the pane. The view also resizes each session that
+- A pane has one size, which Rex applies at one point of the pane's output and reports there in the
+  data stream (`Event.Resize`, see `rex-protocol`). The emulator has that size and no other: Rax
+  makes it at the size the snapshot has, and changes it with `resizeFromTransport` where the stream
+  says, whoever gave the pane the size. Output laid out for one size and drawn at another leaves
+  rows of the old layout on screen, which a program that redraws in place never clears.
+- The view's size is a wish. `GhosttyTerminalSession` is made with `sizeFromTransport`, so a size
+  from the view goes to the transport only (`sendResize`). Rax sends it to Rex, and if the pane is
+  visible and not owned elsewhere, it asks to own the pane. The view also sizes each session that
   attaches to it, so a new emulator tells Rex the phone's size even when the grid stays the same.
+  While the emulator's grid differs from the view's, as when another device owns the pane, the
+  view draws the emulator's grid.
 - The keyboard, with the key bar or the text box above it, covers the bottom of the terminal and
   changes no size, so the program sees no resize and does not redraw when the keyboard opens or
   closes. More keys covers it the same way. `TerminalScreen` keeps the dock's space under the bar
@@ -67,9 +75,12 @@ can switch panes. A wide screen shows every pane of the tab at once (see "A wide
   moves up by the top bar's height. The key bar and the moved rows come only while the keyboard
   types into the terminal, that is while the terminal has focus and its window does too. A
   dialog's text field, such as rename's, takes the window's focus.
-- The last grid a phone sent to Rex is kept for the whole process. A new emulator is resized to it on
-  `terminalThread` before it shows, so rewrapping a long scrollback stays off the main thread, also
-  for the first pane a screen opens. On a wide screen each pane has its own size.
+- The last grid a phone sent to Rex is kept for the whole process. A new emulator sends it as its
+  wish before it shows, and stays hidden until the stream gives it that size, or for one second
+  (`SIZE_WAIT_MS`). So a pane opens at the phone's size with the rows where Rex has them, the
+  screen before stays until then after a reconnect, and rewrapping a long scrollback happens off
+  the main thread, also for the first pane a screen opens. On a wide screen each pane has its own
+  size.
 - Rax sends the active terminal colours and whether the theme is light or dark with `set_theme`
   when a pane opens, on each new data connection, and when the theme changes. Like the size, Rex
   applies them while the phone owns the pane, and answers programs that ask for the background
@@ -168,7 +179,10 @@ pane of the tiled layer fills it, and a zoomed floating pane shows alone, as in 
 - A session can be shown by one `GhosttyTerminal` at a time. Attaching it to a second one throws
   "session is already attached to another host".
 - `close()` frees the native terminal later, on the main thread.
-- When the view's grid gets another column count, the scrollback rewraps on a background thread.
+- When the terminal gets another column count, the scrollback rewraps on a background thread.
   Until it is done, the view keeps its last frame, and calls on the main thread that need the
   terminal, such as keys, wait for it.
+- A session made with `sizeFromTransport` gives its view no new frame for up to half a second
+  after it attaches, until the transport gave it the view's size, so a frame at another size does
+  not flash.
 - `TerminalPreview` in the settings makes its own sessions, apart from any pane.
