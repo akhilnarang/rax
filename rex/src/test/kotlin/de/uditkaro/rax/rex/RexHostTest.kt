@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -384,6 +385,98 @@ class RexHostTest {
         } finally {
             watched.stop()
         }
+    }
+
+    @Test
+    fun anEventOfAnUnexpectedShapeIsDroppedAndTheStoreGoesOn() {
+        rex.views["session:1"] = FakeRex.view(1, null to listOf("block:a"))
+        rex.facts["block:a" to "program_status"] = FakeRex.status("one" to "working", "two" to "working")
+        host.start()
+        val control = rex.nextControl()
+        waitFor("status read") { it.blocks["block:a"]?.status?.size == 2 }
+
+        control.blockEvent("session:1", "block:a", "program_status_removed", buildJsonObject {
+            put("ids", buildJsonArray { add(buildJsonObject {}); add(JsonPrimitive("one")) })
+        })
+        control.blockEvent("session:1", "block:a", "program_status_removed", buildJsonObject { put("ids", JsonPrimitive("two")) })
+        control.blockEvent("session:1", "block:a", "title_changed", buildJsonObject { put("title", "after") })
+        val facts = waitFor("the event after them") { it.blocks["block:a"]?.title == "after" }.blocks["block:a"]!!
+        assertEquals(setOf("two"), facts.status.keys)
+    }
+
+    @Test
+    fun aSessionListedTwiceIsKeptOnce() {
+        rex.sessions += "session:1" to "again"
+        rex.sessions += "session:2" to "other"
+        rex.views["session:1"] = FakeRex.view(1, null to listOf("block:a"))
+        rex.views["session:2"] = buildJsonObject {
+            put("revision", 1)
+            put("windows", buildJsonArray {
+                repeat(2) { add(buildJsonObject { put("window_id", "window:same") }) }
+                add(buildJsonObject { put("window_id", "window:other") })
+            })
+        }
+        host.start()
+        val st = waitFor("both sessions attached") { s -> s.sessions.size == 2 && s.sessions.all { it.view != null } }
+        assertEquals(listOf("session:1", "session:2"), st.sessions.map { it.info.id })
+        assertEquals(listOf("window:same", "window:other"), st.session("session:2")!!.view!!.tabs.map { it.id })
+        assertEquals(2, rex.requests.count { it == "session.attach" })
+    }
+
+    @Test
+    fun aFailedViewReadIsTriedAgain() {
+        rex.views["session:1"] = FakeRex.view(1, null to listOf("block:a"))
+        var failed = false
+        rex.onRequest = { control, r ->
+            if (r.method == "session.view" && !failed) {
+                failed = true
+                control.fail(r, "internal", 500)
+                true
+            } else {
+                false
+            }
+        }
+        host.start()
+        val control = rex.nextControl()
+        waitFor("first view") { it.session("session:1")?.view?.revision == 1L }
+
+        rex.views["session:1"] = FakeRex.view(2, null to listOf("block:a", "block:b"))
+        control.sessionEvent("session:1", "session_view_changed", buildJsonObject { put("revision", 2) })
+        val st = waitFor("view after the second read") { it.session("session:1")?.view?.revision == 2L }
+        assertEquals(setOf("block:a", "block:b"), st.blocks.keys)
+        assertEquals(2, rex.requests.count { it == "session.view" })
+    }
+
+    @Test
+    fun anAlertComesAfterAStateThatHoldsIt() {
+        rex.views["session:1"] = FakeRex.view(1, null to listOf("block:a"))
+        rex.facts["block:a" to "program_status"] = FakeRex.status("" to "working")
+        val seen = CopyOnWriteArrayList<Boolean>()
+        scope.launch {
+            host.alerts.collect { a -> seen += host.state.value.blocks[a.blockId]?.waiting != null }
+        }
+        host.start()
+        val control = rex.nextControl()
+        waitFor("status read") { it.blocks["block:a"]?.statusRead == true }
+        // Many events at once, as an agent that reports while it works sends them.
+        repeat(50) { report(control, "block:a", "", "working", "W$it") }
+        report(control, "block:a", "", "blocked", "B")
+        waitUntil("alert") { seen.isNotEmpty() }
+        assertEquals(listOf(true), seen.toList())
+        assertEquals("B", host.state.value.blocks["block:a"]?.status?.get("")?.updatedAt)
+    }
+
+    @Test
+    fun aDirectoryFromOsc7IsReadAsAPath() {
+        assertEquals("/Users/alice/a+b c", pathOf("file://laptop.local/Users/alice/a+b%20c"))
+        assertEquals("/Users/alice/café", pathOf("file://laptop.local/Users/alice/caf%C3%A9"))
+        // An escape that is not one stays as it came, and does not end the app.
+        assertEquals("/tmp/100%", pathOf("file://h/tmp/100%"))
+        assertEquals("/tmp/a%2", pathOf("file://h/tmp/a%2"))
+        assertEquals("/tmp/%zz/A", pathOf("file://h/tmp/%zz/%41"))
+        assertEquals("/tmp/%E9t%C3%A9", pathOf("file://h/tmp/%E9t%C3%A9"))
+        assertEquals("/", pathOf("file://h"))
+        assertEquals("/plain/100%", pathOf("/plain/100%"))
     }
 
     @Test

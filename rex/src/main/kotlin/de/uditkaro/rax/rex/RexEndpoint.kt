@@ -6,7 +6,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 /**
  * Where a Rex server listens. Built from what the user typed:
  *
- * - a full URL (`http`, `https`, `ws`, `wss`) is used as given;
+ * - a full URL (`http`, `https`, `ws`, `wss`) is used as given, except that a name or password before the host
+ *   makes it invalid;
  * - `host:port` uses HTTPS on 443 and plain HTTP on any other port;
  * - a bare name uses HTTPS on 443 when it is reached through Tailscale or is a MagicDNS name, the
  *   way Rex's built-in Tailscale serves, and plain HTTP on 7297 otherwise, the port Rex suggests
@@ -114,6 +115,9 @@ class RexEndpoint private constructor(val base: HttpUrl, val ssh: SshTarget? = n
             }
             val parsed = url.toHttpUrlOrNull() ?: return Parsed.Invalid(Reason.BadAddress)
             if (parsed.host.isBlank()) return Parsed.Invalid(Reason.BadAddress)
+            // Rex takes no name or password in its URL. In `http://studio.example.com@203.0.113.5`, the name before the
+            // `@` looks like the computer, and the connection goes to the address after it.
+            if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return Parsed.Invalid(Reason.BadAddress)
             // Rex serves its endpoints at the root; a path the user pasted, such as /api/control, is dropped.
             return Parsed.Ok(RexEndpoint(parsed.newBuilder().encodedPath("/").query(null).fragment(null).build()))
         }

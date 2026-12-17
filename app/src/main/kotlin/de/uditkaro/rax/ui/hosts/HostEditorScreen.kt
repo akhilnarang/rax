@@ -879,22 +879,31 @@ fun looksLikeTailnet(address: String): Boolean {
     return parts.size == 4 && parts[0] == 100 && parts[1] in 64..127
 }
 
-/** The first label of a host name, or the address itself for an IP. */
+/**
+ * The first label of the name of the computer that [address] connects to, or the address itself for an IP, or
+ * empty when [address] is not one Rax can connect to.
+ */
 fun defaultName(address: String): String {
-    val host = RexEndpoint.hostOf(address) ?: return ""
+    val endpoint = (RexEndpoint.parse(address, tailnet = false) as? RexEndpoint.Companion.Parsed.Ok)?.endpoint ?: return ""
+    // The parsed name is in lower case, and the name as typed keeps its capitals.
+    val host = RexEndpoint.hostOf(address)?.takeIf { it.equals(endpoint.host, ignoreCase = true) } ?: endpoint.host
     return if (RexEndpoint.isIpLiteral(host)) host else host.substringBefore('.')
 }
 
 /**
  * The address in a scanned QR code, such as the one `rex server tailscale pair` shows, or null when
  * the code holds no Rex address. Only a full URL counts, since any word would parse as a host name.
- * A secure address on the usual port becomes its bare name, the way a person types it.
+ * A secure address on the usual port becomes its bare name, the way a person types it, when the
+ * editor makes the same address of that name again.
  */
 fun pairingAddress(text: String): String? {
     val t = text.trim()
     if (!t.contains("://")) return null
     val endpoint = (RexEndpoint.parse(t, looksLikeTailnet(t)) as? RexEndpoint.Companion.Parsed.Ok)?.endpoint ?: return null
-    return if (endpoint.secure && endpoint.base.port == 443) endpoint.base.host else t
+    if (!endpoint.secure || endpoint.base.port != 443) return t
+    val bare = endpoint.base.host
+    val again = (RexEndpoint.parse(bare, looksLikeTailnet(bare)) as? RexEndpoint.Companion.Parsed.Ok)?.endpoint
+    return if (again == endpoint) bare else t
 }
 
 /** Whether [text] is a private key that [passphrase] opens. Empty text is fine, because it keeps the saved key. */

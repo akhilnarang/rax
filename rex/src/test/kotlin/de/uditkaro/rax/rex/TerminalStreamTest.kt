@@ -214,4 +214,20 @@ class TerminalStreamTest {
         waitUntil("write") { "write" in order }
         assertEquals(listOf("bootstrap", "answered", "write"), order)
     }
+
+    @Test
+    fun aStreamThatRexAcceptsAndDropsWaitsLongerEachTime() {
+        val opened = CopyOnWriteArrayList<Long>()
+        rex.onData = { data ->
+            opened += System.nanoTime()
+            data.welcome(nonce = 5)
+            data.send("screen".toByteArray())
+            data.ws.close(1001, "going away")
+        }
+        host.start()
+        collect()
+        waitUntil("four streams") { opened.size >= 4 }
+        // 300 ms, 600 ms, then 1.2 s, where a stream that stayed up would start over at 300 ms.
+        assertTrue(opened[3] - opened[2] >= TimeUnit.MILLISECONDS.toNanos(1_000))
+    }
 }

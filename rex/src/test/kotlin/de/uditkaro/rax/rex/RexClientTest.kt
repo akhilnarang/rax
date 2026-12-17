@@ -8,6 +8,7 @@ import kotlin.concurrent.thread
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.joinAll
@@ -179,6 +180,33 @@ class RexClientTest {
             runBlocking { withTimeout(5_000) { offline.state.first { it is RexClient.State.Down && it.attempt == 0 } } }
         } finally {
             offline.stop()
+        }
+    }
+
+    @Test
+    fun aCallThatWentOutAndOneThatDidNotFailApart() {
+        client.start()
+        val control = rex.nextControl()
+        connected()
+        rex.onRequest = { _, r -> r.method == "server.version" }
+        val sent = scope.async { runCatching { client.call("server.version") }.exceptionOrNull() as RexException }
+        waitUntilAsked("server.version")
+        control.drop()
+        val lost = runBlocking { withTimeout(10_000) { sent.await() } }
+        assertEquals("connection_lost", lost.code)
+        assertTrue(lost.replyLost && lost.mayHaveArrived)
+
+        client.stop()
+        val unsent = runCatching { runBlocking { client.call("server.version") } }.exceptionOrNull() as RexException
+        assertEquals("not_connected", unsent.code)
+        assertTrue(unsent.replyLost && !unsent.mayHaveArrived)
+    }
+
+    private fun waitUntilAsked(method: String) {
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (method !in rex.requests) {
+            check(System.nanoTime() < end) { "$method was not asked" }
+            Thread.sleep(20)
         }
     }
 }

@@ -69,6 +69,7 @@ class TerminalStream(
         var started = false
         var failures = 0
         var rejects = 0
+        var welcomedAt = 0L
 
         while (isActive) {
             if (resume != null) host.client.state.first { it is RexClient.State.Connected } else host.state.first { it.canConnectData() }
@@ -146,7 +147,7 @@ class TerminalStream(
                         }
                         resume = Handshake(token, nonce)
                         host.dataTokens[blockId] = token
-                        failures = 0
+                        welcomedAt = System.nanoTime()
                         rejects = 0
                         if (resumed) send(Event.Resumed)
                     }
@@ -218,6 +219,9 @@ class TerminalStream(
                     send(Event.Closed)
                     return@channelFlow
                 }
+                // Only a stream that stayed up counts as working. One that Rex accepts and then drops each
+                // time waits longer each time, as a refused one does.
+                if (System.nanoTime() - welcomedAt >= STABLE_NS) failures = 0
                 send(Event.Interrupted)
                 delay(backoff(failures++))
             } finally {
@@ -298,6 +302,8 @@ class TerminalStream(
         private const val REJECT_ALREADY_CONNECTED: Byte = 0x02
         private const val QUICK_RETRIES = 20
         private const val QUICK_RETRY_MS = 250L
+        /** How long a stream stays up before a drop starts the backoff from the beginning again. */
+        private const val STABLE_NS = 10_000_000_000L
         /** Unread output a stream holds before it stops reading the socket. */
         private const val INBOX_BYTES = 16 * 1024 * 1024
     }
@@ -346,12 +352,12 @@ class PaneInput(
                     val sent = runCatching {
                         host.client.callBlock(sessionId, blockId, "write", buildJsonObject { put("data", part) })
                     }
-                    // The rest of a paste without the part before it would be garbled. A write whose
-                    // answer was lost may have reached the pane, so it counts as dropped only when
+                    // The rest of a paste without the part before it would be garbled. A write that went
+                    // out and got no answer may have reached the pane, so it counts as dropped only when
                     // parts after it stay unsent.
                     val failure = sent.exceptionOrNull() ?: continue
                     if (failure is CancellationException) throw failure
-                    if (!(failure is RexException && failure.replyLost) || i < parts.lastIndex) onDropped()
+                    if (!(failure is RexException && failure.mayHaveArrived) || i < parts.lastIndex) onDropped()
                     break
                 }
             }

@@ -36,7 +36,7 @@ class StreamParser(nonce: Long) {
      * The stream's bytes until the snapshot ends, in blocks of [BLOCK] bytes, so taking in more
      * never copies what came before. A snapshot can be as large as Rex's scrollback.
      */
-    private val blocks = ArrayList<ByteArray>()
+    private val blocks = ArrayList<ByteArray?>()
     private var snapLength = 0
     /** Offset of the next snapshot record header not yet read. */
     private var cursor = HEADER
@@ -45,10 +45,10 @@ class StreamParser(nonce: Long) {
     /** The search for Rex's first message in the bytes so far goes on from this offset. */
     private var searched = 0
 
+    /** How many bytes of [prefix] the output so far ends with. Bytes of an earlier piece that match are not handed on yet. */
     private var matched = 0
     private var inBody = false
     private var sawEsc = false
-    private val held = ByteArrayOutputStream()
     private val body = ByteArrayOutputStream()
 
     fun feed(bytes: ByteArray): List<StreamPart> {
@@ -62,7 +62,7 @@ class StreamParser(nonce: Long) {
             while (i < snapLength) {
                 val at = i and (BLOCK - 1)
                 val n = minOf(BLOCK - at, snapLength - i)
-                scan(blocks[i ushr BLOCK_SHIFT], at, at + n, parts)
+                scan(blocks[i ushr BLOCK_SHIFT]!!, at, at + n, parts)
                 i += n
             }
             blocks.clear()
@@ -79,13 +79,13 @@ class StreamParser(nonce: Long) {
             val at = snapLength and (BLOCK - 1)
             if (at == 0) blocks += ByteArray(BLOCK)
             val n = minOf(BLOCK - at, bytes.size - from)
-            bytes.copyInto(blocks.last(), at, from, from + n)
+            bytes.copyInto(blocks.last()!!, at, from, from + n)
             from += n
             snapLength += n
         }
     }
 
-    private fun byteAt(i: Int): Byte = blocks[i ushr BLOCK_SHIFT][i and (BLOCK - 1)]
+    private fun byteAt(i: Int): Byte = blocks[i ushr BLOCK_SHIFT]!![i and (BLOCK - 1)]
 
     private fun u16(at: Int) = (byteAt(at).toInt() and 0xFF) or ((byteAt(at + 1).toInt() and 0xFF) shl 8)
 
@@ -93,48 +93,45 @@ class StreamParser(nonce: Long) {
         (byteAt(at).toLong() and 0xFF) or ((byteAt(at + 1).toLong() and 0xFF) shl 8) or
             ((byteAt(at + 2).toLong() and 0xFF) shl 16) or ((byteAt(at + 3).toLong() and 0xFF) shl 24)
 
-    /** The bytes before [end], as one array. */
+    /**
+     * The bytes before [end], as one array. Each block is let go once it is copied, unless bytes after [end] are
+     * in it, so a large snapshot is not held twice.
+     */
     private fun firstBytes(end: Int): ByteArray {
         val out = ByteArray(end)
         var i = 0
         while (i < end) {
+            val k = i ushr BLOCK_SHIFT
             val n = minOf(BLOCK, end - i)
-            blocks[i ushr BLOCK_SHIFT].copyInto(out, i, 0, n)
+            blocks[k]!!.copyInto(out, i, 0, n)
+            if (n == BLOCK) blocks[k] = null
             i += n
         }
         return out
     }
 
+    /**
+     * Hands on the output in [bytes] from [from] up to [to] and the messages among it. Output goes on as the array
+     * itself when it is all of it, and as a copy of each part between messages otherwise.
+     */
     private fun scan(bytes: ByteArray, from: Int, to: Int, parts: MutableList<StreamPart>) {
-        if (from == 0 && to == bytes.size && !inBody && matched == 0 && bytes.indexOf(ESC) < 0) {
-            if (to > 0) parts += StreamPart.Output(bytes)
-            return
-        }
-        val out = ByteArrayOutputStream(to - from)
+        // The first byte of output in [bytes] not handed on yet.
+        var run = from
         var i = from
         while (i < to) {
-            if (!inBody && matched == 0) {
-                // Output up to the next ESC goes out in one piece.
-                var end = i
-                while (end < to && bytes[end] != ESC) end++
-                out.write(bytes, i, end - i)
-                i = end
-                if (i == to) break
-            }
-            val b = bytes[i]
             if (inBody) {
+                val b = bytes[i++]
                 if (sawEsc) {
                     sawEsc = false
                     if (b == '\\'.code.toByte()) {
                         inBody = false
-                        flush(out, parts)
                         message(body.toByteArray())?.let(parts::add)
                         body.reset()
-                        held.reset()
-                    } else {
-                        body.write(ESC.toInt())
-                        body.write(b.toInt())
+                        run = i
+                        continue
                     }
+                    body.write(ESC.toInt())
+                    body.write(b.toInt())
                 } else if (b == ESC) {
                     sawEsc = true
                 } else {
@@ -142,30 +139,44 @@ class StreamParser(nonce: Long) {
                 }
                 if (body.size() > MAX_MESSAGE) {
                     // Not a message Rex would send; hand it to the terminal as it came.
-                    held.writeTo(out)
-                    body.writeTo(out)
+                    parts += StreamPart.Output(prefix + body.toByteArray())
                     body.reset()
-                    held.reset()
                     inBody = false
+                    run = i
                 }
-            } else if (b == prefix[matched]) {
-                held.write(b.toInt())
+                continue
+            }
+            if (matched == 0) {
+                while (i < to && bytes[i] != ESC) i++
+                if (i == to) break
+            }
+            if (bytes[i] == prefix[matched]) {
                 matched++
+                i++
                 if (matched == prefix.size) {
+                    // A message starts. The output before it goes on first.
+                    val start = i - prefix.size
+                    if (start > run) parts += StreamPart.Output(slice(bytes, run, start))
                     matched = 0
                     inBody = true
                 }
             } else {
-                // The bytes held so far were output after all; look at this byte again from the start.
-                held.writeTo(out)
-                held.reset()
+                // The bytes matched so far were output after all. Those from an earlier piece go on now, and
+                // those in this one go on with the rest of [run]. This byte is looked at again from the start.
+                val start = i - matched
+                if (start < from) parts += StreamPart.Output(prefix.copyOf(from - start))
                 matched = 0
-                continue
             }
-            i++
         }
-        flush(out, parts)
+        if (!inBody) {
+            // The start of a message that may go on in the next piece stays back.
+            val end = maxOf(run, to - matched)
+            if (end > run) parts += StreamPart.Output(slice(bytes, run, end))
+        }
     }
+
+    private fun slice(bytes: ByteArray, from: Int, to: Int): ByteArray =
+        if (from == 0 && to == bytes.size) bytes else bytes.copyOfRange(from, to)
 
     private class End(val snapshot: ByteArray?, val output: Int)
 
@@ -221,13 +232,6 @@ class StreamParser(nonce: Long) {
         }
         searched = i
         return -1
-    }
-
-    private fun flush(out: ByteArrayOutputStream, parts: MutableList<StreamPart>) {
-        if (out.size() > 0) {
-            parts += StreamPart.Output(out.toByteArray())
-            out.reset()
-        }
     }
 
     private fun message(json: ByteArray): StreamPart? {

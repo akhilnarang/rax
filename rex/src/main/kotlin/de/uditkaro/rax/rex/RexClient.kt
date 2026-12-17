@@ -31,11 +31,11 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
@@ -155,11 +155,27 @@ sealed interface ClientSignal {
 }
 
 class RexException(val code: String, val status: Int, message: String) : Exception(message) {
-    /** The call may or may not have reached Rex: the connection dropped, or Rex did not answer in time. */
-    val replyLost: Boolean get() = code == "not_connected" || code == "timeout"
+    /**
+     * The connection is why no answer came: there was none to send the call on, it dropped before the answer, or
+     * Rex did not answer in time.
+     */
+    val replyLost: Boolean get() = code == NOT_CONNECTED || code == CONNECTION_LOST || code == TIMEOUT
+
+    /** The call went out and no answer came, so Rex may have done it: the connection dropped, or Rex did not answer in time. */
+    val mayHaveArrived: Boolean get() = code == CONNECTION_LOST || code == TIMEOUT
 
     companion object {
-        fun notConnected() = RexException("not_connected", 0, "not connected")
+        private const val NOT_CONNECTED = "not_connected"
+        private const val CONNECTION_LOST = "connection_lost"
+        private const val TIMEOUT = "timeout"
+
+        /** There was no connection to send the call on, so Rex did not get it. */
+        fun notConnected() = RexException(NOT_CONNECTED, 0, "not connected")
+
+        /** The connection ended after the call went out and before its answer. */
+        fun connectionLost() = RexException(CONNECTION_LOST, 0, "connection lost")
+
+        fun timeout(method: String) = RexException(TIMEOUT, 504, "$method timed out")
     }
 }
 
@@ -353,7 +369,7 @@ class RexClient(
         loop = null
         current?.let { conn ->
             conn.ws?.let(close)
-            conn.fail(RexException.notConnected())
+            conn.fail(RexException.connectionLost())
         }
         current = null
         if (running != null) signalChannel.trySend(ClientSignal.Disconnected(Problem.Closed(1000, "stopped")))
@@ -425,7 +441,7 @@ class RexClient(
         return try {
             withTimeout(timeoutMs) { reply.await() }
         } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-            throw RexException("timeout", 504, "$method timed out")
+            throw RexException.timeout(method)
         } finally {
             conn.pending.remove(id)
         }
@@ -478,7 +494,7 @@ class RexClient(
                 connectOnce(me, conn)
             } catch (e: CancellationException) {
                 if (closeFrameOnEnd) conn.ws?.close(1000, null) else conn.ws?.cancel()
-                conn.fail(RexException.notConnected())
+                conn.fail(RexException.connectionLost())
                 throw e
             }
         }
@@ -509,7 +525,7 @@ class RexClient(
             // stop() or suspendConnection() ended the connection during the handshake.
             Problem.Closed(1006, "gone")
         }
-        conn.fail(RexException.notConnected())
+        conn.fail(RexException.connectionLost())
 
         var retry: Long? = null
         var silent = false
@@ -626,15 +642,15 @@ class RexClient(
                 welcome.completeExceptionally(HandshakeFailure(Problem.NotRex("protocol ${m.str("protocol")}")))
                 return
             }
-            val client = m["client"]?.jsonObject
+            val client = m["client"] as? JsonObject
             token = client?.str("reconnect_token")
             welcome.complete(
                 Welcome(
                     clientId = client?.str("id").orEmpty(),
                     apiRevision = m.int("api_revision") ?: 0,
                     serverRevision = m.int("api_server_revision") ?: m.int("api_revision") ?: 0,
-                    maxMessageBytes = m["limits"]?.jsonObject?.int("max_message_bytes") ?: 65_536,
-                    resumed = client?.get("resumed")?.jsonPrimitive?.contentOrNull == "true",
+                    maxMessageBytes = (m["limits"] as? JsonObject)?.int("max_message_bytes") ?: 65_536,
+                    resumed = client?.str("resumed") == "true",
                 ),
             )
         }
@@ -649,12 +665,12 @@ class RexClient(
                 )
             } else {
                 val payload = (m["payload"] as? JsonObject) ?: JsonObject(emptyMap())
-                reply.complete(Reply(payload, m["seq"]?.jsonPrimitive?.longOrNull ?: 0))
+                reply.complete(Reply(payload, (m["seq"] as? JsonPrimitive)?.longOrNull ?: 0))
             }
         }
 
         private fun onEvent(m: JsonObject) {
-            val seq = m["seq"]?.jsonPrimitive?.longOrNull ?: 0
+            val seq = (m["seq"] as? JsonPrimitive)?.longOrNull ?: 0
             val body = m["payload"] as? JsonObject ?: return
             val type = body.str("type") ?: return
             val payload = body["payload"] as? JsonObject ?: JsonObject(emptyMap())
@@ -713,7 +729,7 @@ class RexClient(
 
 data class Reply(val payload: JsonObject, val seq: Long)
 
-internal fun JsonObject.str(key: String): String? = (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
-internal fun JsonObject.int(key: String): Int? = (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.intOrNull
+internal fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
+internal fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
 
 internal fun JsonElement?.obj(): JsonObject? = this as? JsonObject

@@ -13,12 +13,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import okhttp3.OkHttpClient
@@ -119,8 +119,18 @@ class RexHost(
     private val _state = MutableStateFlow(HostState())
     val state: StateFlow<HostState> = _state.asStateFlow()
 
+    /**
+     * The state as the inbox has applied it, apart from [HostState.link]. It goes to [state] once per batch of
+     * messages, so [state] skips the states between and shows each batch's end, in order.
+     */
+    private var applied = HostState()
+    private var published = applied
+
     private val _alerts = MutableSharedFlow<Alert>(extraBufferCapacity = 64)
     val alerts: SharedFlow<Alert> = _alerts.asSharedFlow()
+
+    /** Alerts of the batch under way. They go out after its state, so a collector reads a state that has them. */
+    private val batchAlerts = ArrayList<Alert>()
 
     /** The facts Rax reads about each pane, each kept current by its own events. */
     private enum class Fact(val method: String) { Title("title"), Pwd("pwd"), Process("process"), Status("program_status") }
@@ -174,8 +184,37 @@ class RexHost(
         scope.launch { client.state.collect { link -> _state.update { it.copy(link = link) } } }
         scope.launch {
             waitMemory?.let { m -> runCatching { m.load() }.getOrNull()?.let(waits::putAll) }
-            for (m in inbox) handle(m)
+            for (first in inbox) {
+                var m: Msg? = first
+                var count = 0
+                while (m != null) {
+                    // A message that Rax cannot apply, such as an event of a shape it does not expect, is dropped,
+                    // so data from the server cannot end the store.
+                    quietly { handle(m) }
+                    m = if (++count < MAX_BATCH) inbox.tryReceive().getOrNull() else null
+                }
+                publish()
+            }
         }
+    }
+
+    private inline fun edit(f: (HostState) -> HostState) {
+        applied = f(applied)
+    }
+
+    private fun alert(a: Alert) {
+        batchAlerts += a
+    }
+
+    /** Gives [state] what the inbox applied, and then sends the batch's alerts. */
+    private fun publish() {
+        val st = applied
+        if (st !== published) {
+            published = st
+            _state.update { st.copy(link = it.link) }
+        }
+        batchAlerts.forEach(_alerts::tryEmit)
+        batchAlerts.clear()
     }
 
     fun start(byUser: Boolean = false) = client.start(byUser)
@@ -200,39 +239,40 @@ class RexHost(
                     loading = false
                     firstReads.clear()
                     statusCurrent.clear()
-                    _state.update { it.copy(ready = false) }
+                    edit { it.copy(ready = false) }
                 }
                 is ClientSignal.Event -> {
                     // A desktop notification changes no state, so it does not wait for the session list.
                     // The bootstrap reply that replaces the held events does not carry it.
                     val notification = notificationOf(s.event)
                     when {
-                        notification != null -> _alerts.tryEmit(notification)
+                        notification != null -> alert(notification)
                         bootstrapped -> onEvent(s.event)
                         else -> held += s.event
                     }
                 }
             }
             is Msg.Bootstrapped -> if (m.gen == gen) {
-                _state.value.welcome?.let(client::markWorking)
+                applied.welcome?.let(client::markWorking)
                 bootstrapped = true
                 bootstrapSeq = m.seq
                 // A restarted server can reuse session and pane IDs and count their revisions from the
                 // start again, so the views and pane facts Rax kept from before do not apply to it.
-                val before = _state.value.server?.instanceId
+                val before = applied.server?.instanceId
                 val restarted = before != null && m.server?.instanceId != null && m.server.instanceId != before
-                val keep = if (restarted) emptyMap() else _state.value.sessions.associateBy { it.info.id }
-                _state.update { st ->
+                val keep = if (restarted) emptyMap() else applied.sessions.associateBy { it.info.id }
+                val ids = m.sessions.mapTo(HashSet()) { it.id }
+                edit { st ->
                     st.copy(
                         ready = true,
                         loaded = st.loaded && !restarted,
                         server = m.server ?: st.server,
                         sessions = m.sessions.map { info -> keep[info.id]?.copy(info = info, attach = Attach.Pending) ?: SessionState(info) },
-                        blocks = if (restarted) emptyMap() else st.blocks.filterValues { f -> m.sessions.any { it.id == f.sessionId } },
+                        blocks = if (restarted) emptyMap() else st.blocks.filterValues { it.sessionId in ids },
                     )
                 }
                 forgetGonePanes()
-                if (!_state.value.loaded) {
+                if (!applied.loaded) {
                     loading = true
                     val g = gen
                     scope.launch {
@@ -250,14 +290,14 @@ class RexHost(
             is Msg.ViewRead -> if (m.gen == gen) {
                 viewReading -= m.sessionId
                 if (m.attach != null) {
-                    _state.update { st -> st.copy(sessions = st.sessions.map { if (it.info.id == m.sessionId) it.copy(attach = m.attach) else it }) }
+                    edit { st -> st.copy(sessions = st.sessions.map { if (it.info.id == m.sessionId) it.copy(attach = m.attach) else it }) }
                 }
                 applyView(m.sessionId, m.view)
                 if (viewDirty.remove(m.sessionId)) readView(m.sessionId)
                 checkLoaded()
             }
             is Msg.FactRead -> if (m.gen == gen) {
-                if (m.blockId in _state.value.blocks) applyRead(m)
+                if (m.blockId in applied.blocks) applyRead(m)
                 firstReads -= m.blockId to m.fact
                 checkLoaded()
             }
@@ -266,7 +306,7 @@ class RexHost(
                 checkLoaded()
             }
             is Msg.LoadWaited -> if (m.gen == gen && loading) finishLoad()
-            is Msg.Version -> if (m.gen == gen) _state.update { it.copy(version = m.version) }
+            is Msg.Version -> if (m.gen == gen) edit { it.copy(version = m.version) }
         }
     }
 
@@ -279,7 +319,7 @@ class RexHost(
         // Events from the time without a connection are gone, so every pane's facts are read again.
         factsLoaded.clear()
         statusCurrent.clear()
-        _state.update { it.copy(welcome = welcome, ready = false) }
+        edit { it.copy(welcome = welcome, ready = false) }
         val g = gen
         scope.launch {
             try {
@@ -288,7 +328,9 @@ class RexHost(
                     putJsonArray("attach_session_ids") {}
                 })
                 val list = (reply.payload["attach_all"] as? JsonObject)?.get("sessions") as? JsonArray
-                val sessions = list?.mapNotNull { runCatching { RexJson.decodeFromJsonElement<SessionInfo>(it) }.getOrNull() }.orEmpty()
+                // A session listed twice is kept once, so a list keyed by session ID cannot hold a key twice.
+                val sessions = list?.mapNotNull { runCatching { RexJson.decodeFromJsonElement<SessionInfo>(it) }.getOrNull() }
+                    .orEmpty().distinctBy { it.id }
                 val server = reply.payload["server_status"]?.let { runCatching { RexJson.decodeFromJsonElement<ServerStatus>(it) }.getOrNull() }
                 inbox.send(Msg.Bootstrapped(g, sessions, server, reply.seq))
             } catch (e: Exception) {
@@ -304,24 +346,16 @@ class RexHost(
         val g = gen
         viewReading += sessionId
         scope.launch {
-            var failures = 0
-            while (true) {
-                val result = runCatching {
-                    val reply = client.call("session.attach", buildJsonObject { put("session_id", sessionId) })
-                    RexJson.decodeFromJsonElement<SessionView>(reply["view"]!!)
-                }
-                val view = result.getOrNull()
-                if (view != null || !worthRetrying(result.exceptionOrNull(), g)) {
-                    inbox.send(Msg.ViewRead(g, sessionId, view ?: SessionView(revision = -1), attach = if (view != null) Attach.Done else Attach.Failed))
-                    return@launch
-                }
-                delay(retryDelay(failures++))
-                // A reply on a newer connection would be dropped.
-                if (g != gen) return@launch
-            }
+            val result = withRetries(g) {
+                val reply = client.call("session.attach", buildJsonObject { put("session_id", sessionId) })
+                RexJson.decodeFromJsonElement<SessionView>(reply["view"] ?: throw RexException("bad_reply", 0, "session.attach returned no view"))
+            } ?: return@launch
+            val view = result.getOrNull()
+            inbox.send(Msg.ViewRead(g, sessionId, view ?: SessionView(revision = -1), attach = if (view != null) Attach.Done else Attach.Failed))
         }
     }
 
+    /** Reads the session's view, trying again while Rex fails in a way that can pass. Reads of one session are coalesced. */
     private fun readView(sessionId: String) {
         if (!viewReading.add(sessionId)) {
             viewDirty += sessionId
@@ -329,19 +363,21 @@ class RexHost(
         }
         val g = gen
         scope.launch {
-            val view = runCatching {
+            val result = withRetries(g) {
                 RexJson.decodeFromJsonElement<SessionView>(client.call("session.view", buildJsonObject { put("session_id", sessionId) }))
-            }.getOrNull() ?: SessionView(revision = -1)
-            inbox.send(Msg.ViewRead(g, sessionId, view))
+            } ?: return@launch
+            inbox.send(Msg.ViewRead(g, sessionId, result.getOrNull() ?: SessionView(revision = -1)))
         }
     }
 
-    private fun applyView(sessionId: String, view: SessionView) {
-        if (view.revision < 0) return
-        val known = _state.value.session(sessionId) ?: return
-        if ((known.view?.revision ?: -1) < view.revision) {
+    private fun applyView(sessionId: String, read: SessionView) {
+        if (read.revision < 0) return
+        val known = applied.session(sessionId) ?: return
+        if ((known.view?.revision ?: -1) < read.revision) {
+            // A tab listed twice is kept once, so a list keyed by tab ID cannot hold a key twice.
+            val view = read.copy(windows = read.windows?.distinctBy { it.id })
             val blockIds = view.terminalIds
-            _state.update { st ->
+            edit { st ->
                 st.copy(
                     sessions = st.sessions.map { if (it.info.id == sessionId) it.copy(view = view, info = it.info.copy(label = view.label ?: it.info.label)) else it },
                     blocks = st.blocks.filterValues { it.sessionId != sessionId } +
@@ -352,7 +388,7 @@ class RexHost(
         }
         // After a reconnect the view is often the one Rax already has. Its panes' facts are read
         // again all the same.
-        val st = _state.value
+        val st = applied
         val fresh = st.session(sessionId)?.view?.terminalIds.orEmpty().filter { it in st.blocks && it !in factsLoaded }
         fresh.forEach { readFacts(sessionId, it) }
         factsLoaded += fresh
@@ -360,14 +396,14 @@ class RexHost(
 
     /** Ends the first load once every session is attached and the first reads of their panes are back. */
     private fun checkLoaded() {
-        val st = _state.value
+        val st = applied
         if (loading && st.ready && st.sessions.none { it.attach == Attach.Pending } && firstReads.isEmpty()) finishLoad()
     }
 
     private fun finishLoad() {
         loading = false
         firstReads.clear()
-        _state.update { it.copy(loaded = true) }
+        edit { it.copy(loaded = true) }
     }
 
     /**
@@ -375,7 +411,7 @@ class RexHost(
      * once every session's view is in, which lists every pane.
      */
     private fun forgetGonePanes() {
-        val st = _state.value
+        val st = applied
         val ids = st.blocks.keys
         factsLoaded.retainAll(ids)
         stamps.keys.retainAll(ids)
@@ -395,21 +431,24 @@ class RexHost(
         val stamp = stamp(blockId, fact)
         if (loading) firstReads += blockId to fact
         scope.launch {
-            var failures = 0
-            while (true) {
-                val result = runCatching { client.callBlock(sessionId, blockId, fact.method) }
-                result.onSuccess { reply ->
-                    inbox.send(Msg.FactRead(g, sessionId, blockId, fact, stamp, reply))
-                    return@launch
-                }
-                if (!worthRetrying(result.exceptionOrNull(), g)) {
-                    inbox.send(Msg.FactFailed(g, blockId, fact))
-                    return@launch
-                }
-                delay(retryDelay(failures++))
-                // A reply on a newer connection would be dropped.
-                if (g != gen) return@launch
-            }
+            val result = withRetries(g) { client.callBlock(sessionId, blockId, fact.method) } ?: return@launch
+            val reply = result.getOrNull()
+            inbox.send(if (reply != null) Msg.FactRead(g, sessionId, blockId, fact, stamp, reply) else Msg.FactFailed(g, blockId, fact))
+        }
+    }
+
+    /**
+     * Runs [call] for connection [g], and runs it again after a pause each time it fails in a way that can pass.
+     * Returns its result or the failure that trying again does not change, or null once a newer connection
+     * started, whose inbox would drop the result.
+     */
+    private suspend fun <T> withRetries(g: Int, call: suspend () -> T): Result<T>? {
+        var failures = 0
+        while (true) {
+            val result = runCatching { call() }
+            if (result.isSuccess || !worthRetrying(result.exceptionOrNull(), g)) return result
+            delay(retryDelay(failures++))
+            if (g != gen) return null
         }
     }
 
@@ -470,9 +509,9 @@ class RexHost(
      * that has read the pane's status, so the facts before it were current.
      */
     private fun updateFacts(blockId: String, sessionId: String, live: Boolean = false, change: (BlockFacts) -> BlockFacts) {
-        val old = _state.value.blocks[blockId] ?: BlockFacts(sessionId)
+        val old = applied.blocks[blockId] ?: BlockFacts(sessionId)
         val new = change(old)
-        _state.update { st -> st.copy(blocks = st.blocks + (blockId to new)) }
+        edit { st -> st.copy(blocks = st.blocks + (blockId to new)) }
         if (new.status != old.status || new.statusRead != old.statusRead) noteWaits(blockId, sessionId, old, new, live)
     }
 
@@ -496,7 +535,7 @@ class RexHost(
             if (next.isEmpty()) waits -= blockId else waits[blockId] = next
             waitMemory?.save(HashMap(waits))
         }
-        if (started != null) _alerts.tryEmit(Alert.Waiting(sessionId, blockId, started.value))
+        if (started != null) alert(Alert.Waiting(sessionId, blockId, started.value))
     }
 
     /** The desktop notification a program sent, if [e] is one. */
@@ -517,14 +556,14 @@ class RexHost(
         when (e.type) {
             "session_created" -> {
                 val info = (p["session"] as? JsonObject)?.let { runCatching { RexJson.decodeFromJsonElement<SessionInfo>(it) }.getOrNull() } ?: return
-                if (_state.value.session(info.id) == null) {
-                    _state.update { it.copy(sessions = it.sessions + SessionState(info)) }
+                if (applied.session(info.id) == null) {
+                    edit { it.copy(sessions = it.sessions + SessionState(info)) }
                     attach(info.id)
                 }
             }
             "session_destroyed" -> {
                 val id = p.str("session_id") ?: return
-                _state.update { st ->
+                edit { st ->
                     st.copy(sessions = st.sessions.filterNot { it.info.id == id }, blocks = st.blocks.filterValues { it.sessionId != id })
                 }
                 forgetGonePanes()
@@ -532,8 +571,8 @@ class RexHost(
             "session_moved" -> {
                 val id = p.str("session_id") ?: return
                 val before = p.str("before_session_id")
-                _state.update { st ->
-                    val moving = st.session(id) ?: return@update st
+                edit { st ->
+                    val moving = st.session(id) ?: return@edit st
                     val rest = st.sessions.filterNot { it.info.id == id }
                     val at = before?.let { b -> rest.indexOfFirst { it.info.id == b } }?.takeIf { it >= 0 } ?: rest.size
                     st.copy(sessions = rest.toMutableList().apply { add(at, moving) })
@@ -541,7 +580,7 @@ class RexHost(
             }
             "tailscale_status_changed" -> {
                 val status = runCatching { RexJson.decodeFromJsonElement<TailscaleStatus>(p) }.getOrNull()
-                _state.update { it.copy(server = (it.server ?: ServerStatus()).copy(tailscale = status)) }
+                edit { it.copy(server = (it.server ?: ServerStatus()).copy(tailscale = status)) }
             }
             "session_event" -> {
                 val sessionId = p.str("session_id") ?: return
@@ -555,18 +594,18 @@ class RexHost(
         when (type) {
             "session_view_changed" -> {
                 val revision = (p["revision"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: return
-                val known = _state.value.session(sessionId)?.view?.revision ?: -1
+                val known = applied.session(sessionId)?.view?.revision ?: -1
                 if (revision > known) readView(sessionId)
             }
             "session_label_changed" -> {
                 val label = p.str("label") ?: return
-                _state.update { st ->
+                edit { st ->
                     st.copy(sessions = st.sessions.map { if (it.info.id == sessionId) it.copy(info = it.info.copy(label = label)) else it })
                 }
             }
             "block_closed" -> {
                 val id = p.str("block_id") ?: return
-                _state.update { it.copy(blocks = it.blocks - id) }
+                edit { it.copy(blocks = it.blocks - id) }
                 forgetGonePanes()
             }
             "block_event" -> onBlockEvent(sessionId, p)
@@ -595,7 +634,7 @@ class RexHost(
                 onFactEvent(blockId, sessionId, Fact.Status, listOf(id)) { it.copy(status = it.status + (id to record)) }
             }
             "program_status_removed" -> {
-                val ids = (body["ids"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }?.toSet() ?: return
+                val ids = (body["ids"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }?.toSet() ?: return
                 onFactEvent(blockId, sessionId, Fact.Status, ids) { it.copy(status = it.status - ids) }
             }
         }
@@ -615,7 +654,7 @@ class RexHost(
         return Triple(
             reply.str("session_id") ?: error("no session_id"),
             window?.str("window_id"),
-            (window?.get("block_ids") as? JsonArray)?.firstOrNull()?.jsonPrimitive?.contentOrNull,
+            firstId(window?.get("block_ids")),
         )
     }
 
@@ -645,7 +684,7 @@ class RexHost(
             put("layout", shellLayout(from?.let(::directoryOf)))
             put("focus", false)
         })
-        return reply.str("window_id") to (reply["block_ids"] as? JsonArray)?.firstOrNull()?.jsonPrimitive?.contentOrNull
+        return reply.str("window_id") to firstId(reply["block_ids"])
     }
 
     suspend fun renameTab(sessionId: String, windowId: String, label: String) {
@@ -671,7 +710,7 @@ class RexHost(
             put("layout", shellLayout(directoryOf(blockId)))
             put("focus", false)
         })
-        return (reply["block_ids"] as? JsonArray)?.firstOrNull()?.jsonPrimitive?.contentOrNull
+        return firstId(reply["block_ids"])
     }
 
     suspend fun renamePane(sessionId: String, blockId: String, label: String) {
@@ -714,10 +753,43 @@ class RexHost(
 /** The longest a host's first load waits for slow or failing reads before the host shows what it has. */
 private const val LOAD_WAIT_MS = 2_000L
 
+/** The most inbox messages applied before the state goes out, so a steady flow of events still shows. */
+private const val MAX_BATCH = 64
+
+/** The first ID in a JSON array of IDs, such as the `block_ids` of a reply. */
+private fun firstId(ids: JsonElement?): String? = ((ids as? JsonArray)?.firstOrNull() as? JsonPrimitive)?.contentOrNull
+
 /** A `file://host/path` URL from OSC 7 as a path; a plain path stays as it is. */
 fun pathOf(pwd: String): String =
-    if (pwd.startsWith("file://")) {
-        java.net.URLDecoder.decode(pwd.removePrefix("file://").let { rest -> "/" + rest.substringAfter('/', "") }, "UTF-8")
-    } else {
-        pwd
+    if (pwd.startsWith("file://")) percentDecoded("/" + pwd.removePrefix("file://").substringAfter('/', "")) else pwd
+
+/**
+ * [text] with its `%XX` escapes decoded as UTF-8, the way a URL's path is. A `+` stays a `+`, and a `%` that does
+ * not start an escape stays as it is. When the escapes do not form UTF-8, [text] stays as it came.
+ */
+internal fun percentDecoded(text: String): String {
+    if ('%' !in text) return text
+    val bytes = text.toByteArray()
+    val out = java.io.ByteArrayOutputStream(bytes.size)
+    var i = 0
+    while (i < bytes.size) {
+        val high = if (bytes[i] == '%'.code.toByte() && i + 2 < bytes.size) hexValue(bytes[i + 1]) else -1
+        val low = if (high >= 0) hexValue(bytes[i + 2]) else -1
+        if (low >= 0) {
+            out.write(high * 16 + low)
+            i += 3
+        } else {
+            out.write(bytes[i].toInt())
+            i++
+        }
     }
+    return runCatching { out.toByteArray().decodeToString(throwOnInvalidSequence = true) }.getOrDefault(text)
+}
+
+/** The value of the hex digit [b], or -1 for another byte. */
+internal fun hexValue(b: Byte): Int = when (val c = b.toInt().toChar()) {
+    in '0'..'9' -> c - '0'
+    in 'a'..'f' -> c - 'a' + 10
+    in 'A'..'F' -> c - 'A' + 10
+    else -> -1
+}

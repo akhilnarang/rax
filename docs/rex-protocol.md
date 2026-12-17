@@ -970,7 +970,7 @@ The installed server can differ from the running one until the server restarts. 
 3. Welcome `api_revision` lower than Rax's: the server is older; disable features newer than that revision and expect `method_not_found`.
 4. `api_server_revision` higher than Rax's: keep working (the server translates to Rax's revision) and show a non-blocking "Rex is newer than this app" notice once per server `rex_version`.
 5. Store `server.version.rex_version` and `commit` per host. When they change, re-check that the GHOSTSNP decoder accepts the next snapshot; if it fails, fall back to `format` `vt` (5.4) and report the version.
-6. Skip unknown message types, event types, fields, enum values, `features` and `carriers`.
+6. Skip unknown message types, event types, fields, enum values, `features` and `carriers`. Drop a message whose fields have another shape than expected, such as an object where an ID should be, and keep the rest of the state.
 
 ## 11. Rax checklist
 

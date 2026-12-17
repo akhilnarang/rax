@@ -5,6 +5,7 @@ import java.nio.ByteOrder
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -167,5 +168,69 @@ class StreamParserTest {
         val chunk = "plain text".toByteArray()
         val part = parser.feed(chunk).single() as StreamPart.Output
         assertArrayEquals(chunk, part.bytes)
+    }
+
+    @Test
+    fun outputWithEscapesButNoMessageIsPassedOnWhole() {
+        val parser = StreamParser(nonce)
+        parser.feed(fakeSnapshot())
+        for (text in listOf("\u001b[1mbold\u001b[0m", "\u001b]0;title\u0007", "\u001b_Gkitty\u001b\\", "ends in \u001b[")) {
+            val chunk = text.toByteArray()
+            assertSame(text, chunk, (parser.feed(chunk).single() as StreamPart.Output).bytes)
+        }
+    }
+
+    @Test
+    fun outputAroundAMessageComesOutInOrder() {
+        val parser = StreamParser(nonce)
+        parser.feed(fakeSnapshot())
+        val parts = parser.feed("\u001b[1mbefore".toByteArray() + rex("""{"type":"child_exited","exit_code":1}""") + "after\u001b[0m".toByteArray())
+        assertEquals(3, parts.size)
+        assertEquals("\u001b[1mbefore", (parts[0] as StreamPart.Output).bytes.decodeToString())
+        assertEquals(StreamPart.Exited(1), parts[1])
+        assertEquals("after\u001b[0m", (parts[2] as StreamPart.Output).bytes.decodeToString())
+    }
+
+    @Test
+    fun theStartOfAMessageThatTurnsOutToBeOutputStaysInOrder() {
+        // Rex's prefix up to the nonce, cut into pieces, and then a byte that does not follow it.
+        val partial = "\u001b_rex1;$nonce".toByteArray()
+        val stream = "a".toByteArray() + partial + "Xb".toByteArray() + rex("""{"type":"child_exited","exit_code":2}""") + "c".toByteArray()
+        for (pieces in listOf(1, 2, 3, 5, 9)) {
+            val parser = StreamParser(nonce)
+            parser.feed(fakeSnapshot())
+            val parts = stream.toList().chunked(pieces).flatMap { parser.feed(it.toByteArray()) }
+            assertEquals("pieces $pieces", "a" + partial.decodeToString() + "Xbc", output(parts))
+            assertEquals("pieces $pieces", 1, parts.count { it == StreamPart.Exited(2) })
+            // Output before the message comes before it, and output after it after.
+            val exited = parts.indexOf(StreamPart.Exited(2))
+            assertEquals("pieces $pieces", "a" + partial.decodeToString() + "Xb", output(parts.subList(0, exited)))
+        }
+    }
+
+    @Test
+    fun aMessageTooLongForRexIsOutput() {
+        val parser = StreamParser(nonce)
+        parser.feed(fakeSnapshot())
+        val long = "\u001b_rex1;$nonce;" + "x".repeat(70_000)
+        val parts = parser.feed(long.toByteArray()) + parser.feed("\u001b\\tail".toByteArray())
+        assertEquals(long + "\u001b\\tail", output(parts))
+    }
+
+    @Test
+    fun aSnapshotThatEndsAtTheEndOfABlockIsFollowedByItsOutput() {
+        // The parser keeps a snapshot in blocks of 64 KiB; this one fills exactly two of them.
+        val head = "GHOSTSNP".toByteArray() + byteArrayOf(1, 0) + record(1, ByteArray(30))
+        val fill = 2 * 65_536 - head.size - 10 - 14
+        val snap = head + record(3, ByteArray(fill) { (it % 251).toByte() }) + record(6, ByteArray(4))
+        assertEquals(2 * 65_536, snap.size)
+        val stream = snap + rex("""{"type":"resize","cols":80,"rows":24}""") + "after".toByteArray()
+        for (chunk in listOf(1_000, 65_536, stream.size)) {
+            val parser = StreamParser(nonce)
+            val parts = stream.toList().chunked(chunk).flatMap { parser.feed(it.toByteArray()) }
+            assertArrayEquals("chunk $chunk", snap, (parts.single { it is StreamPart.Snapshot } as StreamPart.Snapshot).bytes)
+            assertTrue("chunk $chunk", parts.contains(StreamPart.Resize(80, 24, null)))
+            assertEquals("chunk $chunk", "after", output(parts))
+        }
     }
 }

@@ -28,6 +28,10 @@ class HostAddressTest {
         assertEquals("fe80::1", defaultName("[fe80::1]:7297"))
         assertEquals("fd00::5", defaultName("fd00::5"))
         assertEquals("", defaultName(""))
+        // The name of the computer the address connects to, and none for an address Rax refuses.
+        assertEquals("", defaultName("http://studio.tail1234.ts.net@203.0.113.5:7297"))
+        assertEquals("", defaultName("studio.example.com@203.0.113.5"))
+        assertEquals("studio", defaultName("http://studio.example.com\\@203.0.113.5"))
     }
 
     @Test
@@ -47,6 +51,10 @@ class HostAddressTest {
         assertEquals("ssh://me@devbox", pairingAddress("ssh://me@devbox"))
         assertNull(pairingAddress("hello"))
         assertNull(pairingAddress("mailto://x"))
+        // A secure address whose bare name would mean plain http on another port stays whole.
+        assertEquals("https://rex.example.com", pairingAddress("https://rex.example.com"))
+        assertEquals("https://[fd7a:115c:a1e0::1]", pairingAddress("https://[fd7a:115c:a1e0::1]"))
+        assertNull(pairingAddress("http://studio.tail1234.ts.net@203.0.113.5:7297"))
         assertEquals("kuro", rexDeviceName(defaultName("kuro-rex.tail1234.ts.net")))
         assertEquals("rex", rexDeviceName("rex"))
     }

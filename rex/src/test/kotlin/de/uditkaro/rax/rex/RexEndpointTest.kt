@@ -84,6 +84,13 @@ class RexEndpointTest {
         assertEquals(RexEndpoint.Companion.Reason.BadAddress, reason("[fd00::5"))
     }
 
+    @Test
+    fun anAddressWithANameOrPasswordBeforeTheHostIsRefused() {
+        for (input in listOf("http://studio.tail1234.ts.net@203.0.113.5:7297", "https://me:secret@box.example.com", "ws://a@b:7297", "studio@203.0.113.5:7297")) {
+            assertEquals(input, RexEndpoint.Companion.Reason.BadAddress, reason(input))
+        }
+    }
+
     private fun ssh(input: String, tailnet: Boolean = false) =
         (RexEndpoint.parse(input, tailnet) as RexEndpoint.Companion.Parsed.Ok).endpoint
 

@@ -42,6 +42,13 @@ connected Rex cannot do.
 
 - Every change to `HostState` goes through one inbox coroutine, in the order the server sent it.
   Do not update the state from anywhere else, or the UI can show a state the server never had.
+- The inbox applies messages to a copy of the state and publishes it once per batch of up to 64
+  messages, so a burst of events, such as an agent that reports as it works, builds Home once. The
+  state it publishes is the state after the batch's last message, so it is still one the server
+  had, and states come in order. A batch's alerts go out after its state.
+- A message the inbox cannot apply is dropped, and the store goes on. Server data is read with
+  casts that give null, and not with accessors that throw, such as `jsonPrimitive`. A session or a
+  tab that the server lists twice is kept once, so a list keyed by its ID cannot hold a key twice.
 - `gen` goes up when a connection starts and when it ends. Each async read carries the `gen` it
   started under, and a result from an older `gen` is dropped.
 - Bootstrap: `session.bootstrap` with `event_scope: all`. Events that arrive before its reply are
@@ -57,8 +64,8 @@ connected Rex cannot do.
   bumps a stamp for that fact, so a read that started before the event cannot overwrite the newer
   value. Title and directory events carry the whole fact, so such a read is dropped. Process and
   status events carry a part, so the read fills in the rest.
-- An attach or a fact read that fails with `timeout`, `conflict` or a server error is tried again
-  with backoff while the connection stays up. `SessionState.attach` records whether the current
+- An attach, a view read or a fact read that fails with `timeout`, `conflict` or a server error is
+  tried again with backoff while the connection stays up (`withRetries`). `SessionState.attach` records whether the current
   connection attached the session, or failed to for good.
 - After a reconnect, every pane's facts are read again, also when the view did not change, because
   events from the time without a connection are lost.
@@ -149,6 +156,9 @@ REJECT reasons that matter:
   1000 also ends the stream on Rex.
 - Right after the user leaves a pane and opens it again, the old close can still be in flight.
   Rax retries every 250 ms for this reason before it falls back to backoff.
+- The backoff starts over only after a stream stayed up 10 s. A stream that Rex accepts and then
+  drops each time, for example with 1013, waits longer each time, up to 10 s, and does not fetch a
+  new snapshot every 300 ms.
 - After a network change, Rex can believe the old socket is still alive until its keepalive gives
   up (pings every 120 s, 60 s to answer). RESUME is what replaces a dropped data connection, and
   it ends the old one whatever Rex answers (observed with the exact count, too many and too few).
@@ -191,6 +201,10 @@ the desktop gets its own size back.
   `max_message_bytes` would close the connection, so a large paste goes out in parts, in order.
 - Writes, sizes and colours wait until the connection has attached the session
   (`HostState.canCall`). Before that, Rex refuses calls that name the session with `conflict`.
+- A call that did not go out fails with `not_connected`, and one whose connection dropped before
+  the answer with `connection_lost`. Both have `RexException.replyLost`, which the app shows as
+  "offline". Only the second, and `timeout`, have `mayHaveArrived`: such a write may have reached
+  the pane, so `PaneInput` does not report it as dropped, and it reports an unsent one.
 - Rex's own terminal answers terminal queries (DA, DSR and similar), so Rax makes its emulators
   with `repliesToProgram = false`, and they send only what the user types.
 - Sizes go through `resize` with columns, rows and cell pixels. Only the newest pending size is
@@ -215,7 +229,9 @@ queued. Details are in `docs/rex-protocol.md` 5.10, and `LiveServerTest` covers 
 `RexHost.listDir` and `RexHost.download` (`Download.kt`) read the computer's directories and one
 file through a pane: the terminal block's `list_dir`, then `download_begin` and a
 `rex.data.bytes.v1` stream that Rex ends with an empty message and close code 1000. Any other end
-means a part of the file is missing. Send absolute paths, built from a listing's `path` with
+means a part of the file is missing. A file can grow while Rex reads it, but a download stops with
+`size_changed` past half its announced size and 1 MiB more (`downloadLimit`), so a device file or a
+server that does not end its bytes cannot fill the phone. Send absolute paths, built from a listing's `path` with
 `remoteChild`: Rex cannot always tell a pane's working directory, and then refuses a relative path.
 `ByteStream` is the stream's code, shared with uploads and tunnels. Its reader thread waits while
 32 messages are unread, so a slow reader slows the socket down. Details are in
@@ -254,7 +270,11 @@ servers on the tailnet by probing `/api/control` on each peer: a WebSocket endpo
 
 `rex server tailscale pair` draws a QR code that holds only that `https://` address. Add host →
 Scan QR code reads it (ZXing, with inverted codes, since a dark terminal draws the modules light on
-dark) and fills in the bare name with Tailscale on.
+dark) and fills in the bare name with Tailscale on. A secure address whose bare name would make
+another address, such as `https://rex.example.com` (a bare name off `.ts.net` means `http` on 7297),
+stays a full URL. A URL with a name or password before the host is invalid: in
+`http://studio.example.com@203.0.113.5`, the name looks like the computer and the connection goes
+to the address after the `@`.
 
 ## SSH
 
