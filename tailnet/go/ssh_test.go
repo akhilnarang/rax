@@ -580,3 +580,51 @@ func TestJumpHostThatGoesQuietTimesOut(t *testing.T) {
 		t.Fatal("still signing in long after the timeout")
 	}
 }
+
+func TestALostConnectionEndsAndSaysSo(t *testing.T) {
+	server := passwordServer(t)
+	// Between the phone and the computer, a link that can be cut, as when
+	// the phone drops its sockets while it sleeps.
+	proxy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { proxy.Close() })
+	phoneSide := make(chan net.Conn, 1)
+	go func() {
+		in, err := proxy.Accept()
+		if err != nil {
+			return
+		}
+		out, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(server))))
+		if err != nil {
+			in.Close()
+			return
+		}
+		phoneSide <- in
+		go func() { io.Copy(out, in); out.Close() }()
+		io.Copy(in, out)
+		in.Close()
+	}()
+	// A socket is given, so signing in does not ask Rex for it.
+	c, err := NewDialHandle().ConnectSSH("127.0.0.1", int32(proxy.Addr().(*net.TCPAddr).Port), false, 10_000,
+		&SSHLogin{User: "me", Password: "secret", Socket: "/tmp/rex.sock"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	(<-phoneSide).Close()
+	deadline := time.Now().Add(5 * time.Second)
+	for !c.Closed() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !c.Closed() {
+		t.Error("the connection still looks open after it was lost")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := c.open(ctx); err == nil || !strings.HasPrefix(err.Error(), errUnreachable) {
+		t.Errorf("a stream on the lost connection: %v", err)
+	}
+}

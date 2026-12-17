@@ -208,6 +208,12 @@ func (c *SSHConn) start(ctx context.Context, login *SSHLogin) (*SSHConn, error) 
 		}
 	}
 	go c.keepalive()
+	// A connection whose socket went away ends at once, so the next stream
+	// signs in again instead of failing on it until the keepalive notices.
+	go func() {
+		c.client.Wait()
+		c.Close()
+	}()
 	c.mu.Lock()
 	c.startIdle()
 	c.mu.Unlock()
@@ -541,7 +547,7 @@ func (c *SSHConn) open(ctx context.Context) (net.Conn, error) {
 			conn, err := c.client.Dial("unix", c.socket)
 			var refused *ssh.OpenChannelError
 			if !errors.As(err, &refused) {
-				got <- result{conn, err}
+				got <- result{conn, lostOr(err)}
 				return
 			}
 			// OpenSSH refuses a forward that its settings forbid the same way as
@@ -556,6 +562,13 @@ func (c *SSHConn) open(ctx context.Context) (net.Conn, error) {
 	}()
 	select {
 	case r := <-got:
+		var lost connectionLost
+		if errors.As(r.err, &lost) {
+			// The connection went away, as when the phone drops its sockets
+			// while it sleeps, so it ends, and the next stream signs in again.
+			c.Close()
+			return nil, errors.New(errUnreachable + "the SSH connection was lost: " + lost.error.Error())
+		}
 		if r.err != nil {
 			return nil, errors.New(sshErrSSH + r.err.Error())
 		}
@@ -580,10 +593,24 @@ func (c *SSHConn) open(ctx context.Context) (net.Conn, error) {
 	}
 }
 
+// connectionLost is an error from opening a channel that says the connection
+// itself is gone, as opposed to the server refusing the channel.
+type connectionLost struct{ error }
+
+// lostOr marks err from opening a channel as connectionLost unless the server
+// answered it.
+func lostOr(err error) error {
+	var answered *ssh.OpenChannelError
+	if err == nil || errors.As(err, &answered) {
+		return err
+	}
+	return connectionLost{err}
+}
+
 func (c *SSHConn) dialStdio() (net.Conn, error) {
 	s, err := c.client.NewSession()
 	if err != nil {
-		return nil, err
+		return nil, lostOr(err)
 	}
 	stdin, err := s.StdinPipe()
 	if err != nil {
