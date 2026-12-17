@@ -45,6 +45,10 @@ isolated server and look at it in each font.
 - `assets/fonts/<id>/` holds `regular`, `bold`, `italic` and `bolditalic` files, or `upright` and
   `italic` for variable fonts, plus `LICENSE.txt`. `assets/fonts/fonts.json` lists the fonts the
   user can pick. Acknowledgements read each `LICENSE.txt`.
+- IBM Plex Mono's `regular` and `italic` files are the family's Text weight (450). Its Regular has
+  the thinnest strokes of the bundled fonts (a stem of 84 per 1000 units, against 85 to 93 for the
+  others), and Android draws the outline as it is, without the darkening macOS adds, so Regular
+  looks faint at terminal sizes. Text has a stem of 97.
 - Only fonts with an open license can be bundled. SF Mono's license limits it to Apple platforms,
   so users add it themselves: Rax imports font files, groups faces into families by name, and
   rejects fonts that are not monospaced (`OpenType` reads the tables).
