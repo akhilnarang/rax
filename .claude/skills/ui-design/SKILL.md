@@ -136,13 +136,24 @@ with a row to install it, which shows the download's progress and says when it f
 The editor starts with a choice between Rex and SSH. Rex has Scan QR code, for the code
 `rex server tailscale pair` shows, and one address field. SSH has a field each for the computer,
 the port (empty means 22) and the user; pasting `user@host`, or an `ssh://` address into either
-mode, fills them all. Then a choice of how to sign in: Rax's key (shown with a copy button and
-where to put it), a pasted private key, or a password. A passphrase field appears only for a key
-that needs one. A pasted private key shows as dots, like a password, until its eye button shows it, so it
+mode, fills them all. Then a choice of how to sign in: SSH key, which is the phone's key (shown
+with a copy button and where to put it), another private key pasted for this host, or a password.
+A passphrase field appears only for a key that needs one. A pasted private key shows as dots, like a password, until its eye button shows it, so it
 does not end up in a screenshot. Saved secrets are never shown again, and an empty field keeps them. Through a jump
 host, under Connection, adds the jump host's fields and how to sign in to it, which starts as
 Same as the computer. When an SSH host key changes, Home says whose with Review, which opens the
 editor at the new key's fingerprint and Trust.
+
+## The SSH key
+
+Settings has SSH key, the phone's key: the one every SSH host signs in with unless it has another
+key or a password, so a key is set once and not per host. The screen shows its line for
+`authorized_keys` with a copy button, then its type, where it is stored and its fingerprint, and
+Share public key. Use your own key opens a screen that takes a private key in place of the key Rax
+made, with the same fields as the host editor, and Remove your key goes back to Rax's key.
+
+Trusted computers lists the host key Rax saved for each computer and jump host, as a fingerprint
+to compare with the computer's own. A tap on one asks before Rax forgets it.
 
 ## Feedback
 

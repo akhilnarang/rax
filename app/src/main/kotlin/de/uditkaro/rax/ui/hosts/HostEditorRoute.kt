@@ -20,9 +20,9 @@ import de.uditkaro.rax.ui.Screen
 import de.uditkaro.rax.ui.SystemActions
 import de.uditkaro.rax.ui.home.addressProblem
 import de.uditkaro.rax.ui.terminal.rememberTerminalFontFamily
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 @Composable
 fun HostEditorRoute(graph: AppGraph, system: SystemActions, key: Screen.HostEditor, onClose: () -> Unit) {
@@ -57,7 +57,7 @@ fun HostEditorRoute(graph: AppGraph, system: SystemActions, key: Screen.HostEdit
     }
     val ssh = remember(secrets, jumpSecrets, keyProblem, host) {
         SshEditing(
-            phoneKey = { withContext(Dispatchers.IO) { graph.phoneKey.authorizedKey() } },
+            phoneKey = { graph.sshKey.filterNotNull().first().line },
             hasPrivateKey = secrets.privateKey,
             hasPassword = secrets.password,
             changedHostKey = changedHostKey,

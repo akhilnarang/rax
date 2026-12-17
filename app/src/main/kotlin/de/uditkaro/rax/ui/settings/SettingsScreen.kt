@@ -110,6 +110,7 @@ fun SettingsScreen(graph: AppGraph, system: SystemActions, onBack: (() -> Unit)?
                         },
                     )
                 }
+                row { NavRow(stringResource(R.string.ssh_key_title), { open(Screen.SshKey) }) }
                 row {
                     ToggleRow(stringResource(R.string.settings_background_alerts), s.backgroundAlerts, { on ->
                         graph.updateSettings { setBackgroundAlerts(on) }

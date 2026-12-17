@@ -176,6 +176,23 @@ object SshKeys {
     /** The line for ~/.ssh/authorized_keys that lets in [publicKey], given in PKIX DER form. */
     fun authorizedKey(publicKey: ByteArray, comment: String): String = Libtailnet.phoneKeyLine(publicKey, comment)
 
+    /**
+     * The line for ~/.ssh/authorized_keys that lets in the private key [text], which [passphrase] opens, or
+     * null when it does not open.
+     */
+    fun publicLine(text: String, passphrase: String, comment: String): String? =
+        runCatching { Libtailnet.privateKeyLine(text, passphrase, comment) }.getOrNull()
+
+    /** The kind of a key in authorized_keys form, as people name it, or null if it is not one. */
+    fun type(key: String): String? = when (val name = key.trim().substringBefore(' ')) {
+        "ssh-ed25519" -> "Ed25519"
+        "ssh-rsa" -> "RSA"
+        "ecdsa-sha2-nistp256" -> "ECDSA P-256"
+        "ecdsa-sha2-nistp384" -> "ECDSA P-384"
+        "ecdsa-sha2-nistp521" -> "ECDSA P-521"
+        else -> name.takeIf { fingerprint(key) != null }
+    }
+
     enum class Check { Ok, NeedsPassphrase, WrongPassphrase, Invalid }
 
     /** The SHA-256 fingerprint of a key in authorized_keys form, as `ssh-keygen -l` shows it, or null if it is not one. */

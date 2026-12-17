@@ -300,7 +300,13 @@ class Connections(
 
     /** How to sign in with [signIn], with the secrets kept under [id]. */
     private suspend fun sshAuth(signIn: SshSignIn, id: String, jump: Boolean): SshAuth = when (signIn) {
-        SshSignIn.PhoneKey -> SshAuth.PhoneKey(phoneKey.publicKey(), phoneKey::sign)
+        SshSignIn.PhoneKey -> when (val imported = sshStore.importedSecrets()) {
+            null -> SshAuth.PhoneKey(phoneKey.publicKey(), phoneKey::sign)
+            else -> SshAuth.PrivateKey(
+                imported.privateKey ?: throw SshFailure(SshFailure.Reason.SignIn, "no saved key", jump = jump),
+                imported.passphrase.orEmpty(),
+            )
+        }
         SshSignIn.OwnKey -> sshStore.secrets(id).let { s ->
             SshAuth.PrivateKey(s.privateKey ?: throw SshFailure(SshFailure.Reason.SignIn, "no saved key", jump = jump), s.passphrase.orEmpty())
         }

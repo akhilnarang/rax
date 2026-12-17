@@ -32,6 +32,8 @@ import de.uditkaro.rax.ui.browser.BrowserViewModel
 import de.uditkaro.rax.ui.home.HomeRoute
 import de.uditkaro.rax.ui.home.SideList
 import de.uditkaro.rax.ui.hosts.HostEditorRoute
+import de.uditkaro.rax.ui.hosts.SshKeyImportScreen
+import de.uditkaro.rax.ui.hosts.SshKeyScreen
 import de.uditkaro.rax.ui.tailnet.TailscaleScreen
 import de.uditkaro.rax.ui.settings.AcknowledgementsScreen
 import de.uditkaro.rax.ui.settings.FontScreen
@@ -56,6 +58,8 @@ sealed interface Screen : NavKey {
         val tailnet: Boolean = false,
     ) : Screen
     @Serializable data object Tailscale : Screen
+    @Serializable data object SshKey : Screen
+    @Serializable data object SshKeyImport : Screen
     @Serializable data object Settings : Screen
     @Serializable data object Theme : Screen
     @Serializable data object Font : Screen
@@ -179,6 +183,10 @@ fun RaxNavigation(graph: AppGraph, system: SystemActions, pendingOpen: Screen.Te
             entry<Screen.Tailscale> { key ->
                 TailscaleScreen(graph, onBack = { backStack.close(key) }, open = { backStack.openFrom(key, it) })
             }
+            entry<Screen.SshKey> { key ->
+                SshKeyScreen(graph, onBack = { backStack.close(key) }, open = { backStack.openFrom(key, it) })
+            }
+            entry<Screen.SshKeyImport> { key -> SshKeyImportScreen(graph, onClose = { backStack.close(key) }) }
             entry<Screen.Settings> { key ->
                 SettingsScreen(graph, system, onBack = { backStack.close(key) }, open = { backStack.openFrom(key, it) })
             }

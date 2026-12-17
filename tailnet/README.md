@@ -27,7 +27,8 @@ library of the app, because an app can load only one gomobile library.
     `sshClientBuilder(base, open)` returns `base.newBuilder()` with each connection
     made as such a stream. A failure that SSH explains is an `SshFailure` from
     `:rex`, with a reason. `SshKeys` makes the authorized_keys line
-    of the phone's key, checks a pasted private key, and computes fingerprints.
+    of the phone's key or of a pasted private key, checks such a key, names a
+    key's type, and computes fingerprints.
     `SshKeepalive.setInterval(ms)` sets how often every SSH connection, open
     ones included, sends a keepalive.
 - Connections: OkHttp asks `dns` for the address and then connects a socket from

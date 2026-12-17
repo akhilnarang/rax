@@ -54,8 +54,10 @@ load on the phone.
 
 A host with an `ssh://` address gets an `SshLink`: one SSH connection that carries the control
 WebSocket and each pane's data WebSocket as separate channels to Rex's socket on the computer, the
-way `rex -S ssh://...` does. Its key or password is in `SshStore`, encrypted with a keystore key,
-and Rax's own key (`PhoneKey`) never leaves the keystore.
+way `rex -S ssh://...` does. A host signs in with the phone's key unless it has its own key or a
+password. The phone's key is the one Rax made (`PhoneKey`), whose private half stays in the
+keystore, or one the user imported under Settings → SSH key. An imported key and each host's own
+key or password are in `SshStore`, encrypted with a keystore key.
 
 ## Build and test
 

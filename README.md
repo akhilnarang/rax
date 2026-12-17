@@ -47,8 +47,8 @@ Add a host, choose **SSH**, and enter the computer, its port if it isn't 22, and
 
 You can sign in with:
 
-- **Rax's key**: Rax generates a key on your phone and keeps the private half there. Add the public key it shows to `~/.ssh/authorized_keys` on your computer.
-- **Your key**: paste your own private key into Rax.
+- **SSH key**: the phone's key, which every host uses unless you choose otherwise. Rax generates it on your phone and keeps the private half there, or you set your own private key once under **Settings → SSH key**. Add the public key it shows to `~/.ssh/authorized_keys` on your computer.
+- **Another key**: paste a private key for this host only.
 - **Password**: your regular SSH password.
 
 Keys and passwords stay encrypted on your phone. If you want to reach SSH over your tailnet, turn on **Through Tailscale** on the host.

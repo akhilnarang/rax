@@ -16,13 +16,15 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 
 /**
  * What Rax keeps for SSH hosts: the pasted private key, its passphrase or the password of each
- * host, encrypted with a key in Android's keystore, and the host key each computer showed the
- * first time. The file is in the directory that backups leave out, because the keystore key cannot
- * leave this phone.
+ * host, and the private key the user imported for every host, encrypted with a key in Android's
+ * keystore, and the host key each computer showed the first time. The file is in the directory
+ * that backups leave out, because the keystore key cannot leave this phone.
  */
 class SshStore(context: Context) {
     private val data: DataStore<Preferences> = PreferenceDataStoreFactory.create(
@@ -51,6 +53,34 @@ class SshStore(context: Context) {
 
     /** The host key that [hostId] showed the first time, in authorized_keys form. */
     suspend fun hostKey(hostId: String): String? = data.data.first()[key(HOST_KEY, hostId)]
+
+    /** Every saved host key in authorized_keys form, by the ID it is kept under: a host's, or its jump host's. */
+    val hostKeys: Flow<Map<String, String>> = data.data.map { p ->
+        p.asMap().entries
+            .filter { (k, v) -> k.name.startsWith(HOST_KEY) && v is String }
+            .associate { (k, v) -> k.name.removePrefix(HOST_KEY) to v as String }
+    }
+
+    /**
+     * The public half, in authorized_keys form, of the private key the user imported for every host, which
+     * then takes the place of the key Rax made. Null without one.
+     */
+    val importedKey: Flow<String?> = data.data.map { it[IMPORTED_LINE] }
+
+    /** The imported private key and its passphrase, or null without one. */
+    suspend fun importedSecrets(): Secrets? = if (IMPORTED_LINE in data.data.first()) secrets(IMPORTED) else null
+
+    /** Saves the private key every host signs in with in place of Rax's key, and [line], its public half. */
+    suspend fun saveImportedKey(privateKey: String, passphrase: String, line: String) = data.edit { p ->
+        p[key(PRIVATE_KEY, IMPORTED)] = encrypt(privateKey)
+        if (passphrase.isEmpty()) p.remove(key(PASSPHRASE, IMPORTED)) else p[key(PASSPHRASE, IMPORTED)] = encrypt(passphrase)
+        p[IMPORTED_LINE] = line
+    }
+
+    suspend fun forgetImportedKey() = data.edit { p ->
+        SECRETS.forEach { p.remove(key(it, IMPORTED)) }
+        p.remove(IMPORTED_LINE)
+    }
 
     /** Saves the private key and its passphrase that [hostId] signs in with, and drops its password. */
     suspend fun saveOwnKey(hostId: String, privateKey: String, passphrase: String) = data.edit { p ->
@@ -128,6 +158,10 @@ class SshStore(context: Context) {
         private const val PASSPHRASE = "passphrase/"
         private const val PASSWORD = "password/"
         private const val HOST_KEY = "hostkey/"
+
+        /** The ID the imported key's secrets are kept under. A host's ID is a UUID. */
+        private const val IMPORTED = "imported"
+        private val IMPORTED_LINE = stringPreferencesKey("imported_key")
         private val SECRETS = listOf(PRIVATE_KEY, PASSPHRASE, PASSWORD)
         private const val TAG = "RaxSsh"
     }

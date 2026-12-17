@@ -80,6 +80,27 @@ func TestCheckPrivateKey(t *testing.T) {
 	}
 }
 
+func TestPrivateKeyLineIsThePublicHalf(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	sshPub, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub)))
+	plain, _ := ssh.MarshalPrivateKey(priv, "")
+	locked, _ := ssh.MarshalPrivateKeyWithPassphrase(priv, "", []byte("secret"))
+
+	if got, err := PrivateKeyLine(string(pem.EncodeToMemory(plain)), "", "me@phone"); err != nil || got != want+" me@phone" {
+		t.Errorf("plain key: got %q, %v", got, err)
+	}
+	if got, err := PrivateKeyLine(string(pem.EncodeToMemory(locked)), "secret", ""); err != nil || got != want {
+		t.Errorf("key with a passphrase: got %q, %v", got, err)
+	}
+	if _, err := PrivateKeyLine(string(pem.EncodeToMemory(locked)), "", ""); err == nil {
+		t.Error("a key that stays locked gave a line")
+	}
+}
+
 // keystoreSigner signs the way Android's keystore does with SHA256withECDSA.
 type keystoreSigner struct{ key *ecdsa.PrivateKey }
 

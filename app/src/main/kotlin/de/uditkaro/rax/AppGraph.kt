@@ -13,9 +13,13 @@ import de.uditkaro.rax.data.PermissionStore
 import de.uditkaro.rax.data.PhoneKey
 import de.uditkaro.rax.data.Settings
 import de.uditkaro.rax.data.SettingsStore
+import de.uditkaro.rax.data.SshKey
+import de.uditkaro.rax.data.SshSignIn
 import de.uditkaro.rax.data.SshStore
 import de.uditkaro.rax.data.WaitStore
+import de.uditkaro.rax.rex.RexEndpoint
 import de.uditkaro.rax.terminal.TerminalFonts
+import de.uditkaro.rax.tailnet.SshKeys
 import de.uditkaro.rax.tailnet.Tailnet
 import de.uditkaro.rax.tailnet.TailnetStatus
 import de.uditkaro.rax.theme.ThemeCatalog
@@ -33,9 +37,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 
 /** The app's long-lived objects, made once in [RaxApplication] and shared by every screen. */
@@ -62,8 +68,20 @@ class AppGraph(val app: Application) {
 
     val sshStore = SshStore(app)
 
-    /** The SSH key Rax made on this phone, named after the phone in authorized_keys. */
-    val phoneKey = PhoneKey("rax@" + deviceName(app).trim().replace(Regex("\\s+"), "-"))
+    /** Names the phone at the end of its key's line in authorized_keys. */
+    private val keyComment = "rax@" + deviceName(app).trim().replace(Regex("\\s+"), "-")
+
+    /** The SSH key Rax made on this phone. */
+    val phoneKey = PhoneKey(keyComment)
+
+    /**
+     * The phone's key: the one the user imported, else the one Rax made. Null until it is read, and Rax makes
+     * its key the first time something asks for this.
+     */
+    val sshKey: StateFlow<SshKey?> = sshStore.importedKey
+        .map { imported -> SshKey(imported ?: phoneKey.authorizedKey(), imported != null) }
+        .flowOn(Dispatchers.IO)
+        .stateIn(scope, SharingStarted.Lazily, null)
 
     val localNetwork = LocalNetwork(app)
 
@@ -204,6 +222,33 @@ class AppGraph(val app: Application) {
     fun retry(host: Host) {
         if (connections.usesNode(host)) scope.launch { tailnet.retry() }
         connections.retry(host.id)
+    }
+
+    /**
+     * Makes [privateKey], which [passphrase] opens, the phone's key in place of the one Rax made. It is not
+     * tied to the screen that asked, so leaving the screen cannot stop it half way.
+     */
+    fun importSshKey(privateKey: String, passphrase: String) {
+        scope.launch {
+            val line = withContext(Dispatchers.Default) { SshKeys.publicLine(privateKey, passphrase, keyComment) } ?: return@launch
+            sshStore.saveImportedKey(privateKey, passphrase, line)
+            retryPhoneKeyHosts()
+        }
+    }
+
+    /** Goes back to the key Rax made. */
+    fun removeImportedSshKey() {
+        scope.launch {
+            sshStore.forgetImportedKey()
+            retryPhoneKeyHosts()
+        }
+    }
+
+    /** Signs in again on the hosts that use the phone's key, which has changed, so one it was refused on tries the new key. */
+    private fun retryPhoneKeyHosts() {
+        connections.hosts.value.orEmpty()
+            .filter { RexEndpoint.isSsh(it.address) && (it.sshSignIn == SshSignIn.PhoneKey || it.sshJumpSignIn == SshSignIn.PhoneKey) }
+            .forEach(::retry)
     }
 
     /** Pull to refresh on Home: starts the Tailscale node again if it failed, and refreshes every host. */

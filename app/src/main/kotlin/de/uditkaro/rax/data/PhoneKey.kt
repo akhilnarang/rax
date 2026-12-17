@@ -55,3 +55,9 @@ class PhoneKey(private val comment: String) {
         const val ALIAS = "rax_ssh_phone_key"
     }
 }
+
+/**
+ * The phone's key, which hosts sign in with unless they have their own: [line] is its public half in
+ * authorized_keys form, and [imported] says that the user brought the key and Rax did not make it.
+ */
+data class SshKey(val line: String, val imported: Boolean)

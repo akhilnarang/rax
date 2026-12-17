@@ -222,8 +222,8 @@ class HomeMappingTest {
             access,
         )
         val refused = Problem.Ssh(SshFailure.Reason.SignIn, "unable to authenticate")
-        assertEquals(Link.Offline("#${R.string.problem_ssh_phone_key}"), link(SshSignIn.PhoneKey, refused))
-        assertEquals(Link.Offline("#${R.string.problem_ssh_own_key}"), link(SshSignIn.OwnKey, refused))
+        assertEquals(Link.Offline("#${R.string.problem_ssh_key}"), link(SshSignIn.PhoneKey, refused))
+        assertEquals(Link.Offline("#${R.string.problem_ssh_key}"), link(SshSignIn.OwnKey, refused))
         assertEquals(Link.Offline("#${R.string.problem_ssh_password}"), link(SshSignIn.Password, refused))
         assertEquals(Link.Offline("#${R.string.problem_ssh_no_rex}"), link(SshSignIn.PhoneKey, Problem.Ssh(SshFailure.Reason.NoRex, "")))
         val changed = Problem.Ssh(SshFailure.Reason.HostKeyChanged, "", hostKey = "ssh-ed25519 AAAA")
@@ -244,7 +244,7 @@ class HomeMappingTest {
         )
         val refused = Problem.Ssh(SshFailure.Reason.SignIn, "unable to authenticate", jump = true)
         assertEquals(Link.Offline("#${R.string.problem_ssh_password}"), link(SshSignIn.Password, refused))
-        assertEquals(Link.Offline("#${R.string.problem_ssh_phone_key}"), link(null, refused))
+        assertEquals(Link.Offline("#${R.string.problem_ssh_key}"), link(null, refused))
     }
 
     @Test

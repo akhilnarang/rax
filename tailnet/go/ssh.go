@@ -385,11 +385,25 @@ func PhoneKeyLine(pkix []byte, comment string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	line := authorizedKey(pub)
+	return keyLine(pub, comment), nil
+}
+
+// PrivateKeyLine returns the line for ~/.ssh/authorized_keys that lets in
+// the private key in text, which passphrase opens.
+func PrivateKeyLine(text, passphrase, comment string) (string, error) {
+	signer, err := parsePrivateKey(text, passphrase)
+	if err != nil {
+		return "", err
+	}
+	return keyLine(signer.PublicKey(), comment), nil
+}
+
+func keyLine(key ssh.PublicKey, comment string) string {
+	line := authorizedKey(key)
 	if comment != "" {
 		line += " " + comment
 	}
-	return line, nil
+	return line
 }
 
 // phoneSigner signs through Kotlin with a P-256 key in Android's keystore.

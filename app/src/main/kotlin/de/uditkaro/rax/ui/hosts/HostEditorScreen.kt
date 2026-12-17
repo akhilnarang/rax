@@ -597,7 +597,7 @@ private fun GroupScope.sshFieldRows(fields: SshFields, mono: FontFamily, hostMod
 
 /** A private key, its passphrase and a password as the user types them, and whether the key opens. */
 @Stable
-private class SecretEntry {
+internal class SecretEntry {
     var privateKey by mutableStateOf("")
     var passphrase by mutableStateOf("")
     var password by mutableStateOf("")
@@ -674,52 +674,7 @@ private fun LazyListScope.signInItems(
                     line?.let { CommandBlock(it, mono, Modifier.padding(horizontal = 16.dp)) }
                     Footnote(stringResource(phoneKeyHint))
                 }
-                SshSignIn.OwnKey -> Group {
-                    row {
-                        // A pasted key is hidden like a password, so it does not show on screen or in a
-                        // screenshot until the user asks to see it.
-                        var shown by remember { mutableStateOf(false) }
-                        Field(
-                            label = stringResource(R.string.host_ssh_private_key),
-                            value = entry.privateKey,
-                            onValue = { entry.privateKey = it },
-                            placeholder = stringResource(
-                                if (hasPrivateKey) R.string.host_ssh_saved else R.string.host_ssh_private_key_placeholder,
-                            ),
-                            style = RaxType.footnote.copy(fontFamily = mono),
-                            keyboard = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                            // Still a multi-line field while hidden, so a pasted key keeps its line breaks.
-                            singleLine = false,
-                            maxLines = if (shown) 8 else 1,
-                            hidden = !shown,
-                            trailing = if (entry.privateKey.isEmpty()) null else {
-                                {
-                                    IconAction(
-                                        if (shown) R.drawable.ic_visibility_off else R.drawable.ic_visibility,
-                                        stringResource(if (shown) R.string.host_ssh_hide_key else R.string.host_ssh_show_key),
-                                        { shown = !shown },
-                                        tint = Rax.colors.link,
-                                    )
-                                }
-                            },
-                        )
-                    }
-                    if (entry.keyCheck == SshKeys.Check.NeedsPassphrase || entry.keyCheck == SshKeys.Check.WrongPassphrase ||
-                        entry.passphrase.isNotEmpty()
-                    ) {
-                        row {
-                            Field(
-                                label = stringResource(R.string.host_ssh_passphrase),
-                                value = entry.passphrase,
-                                onValue = { entry.passphrase = it },
-                                placeholder = "",
-                                style = RaxType.body,
-                                keyboard = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                                hidden = true,
-                            )
-                        }
-                    }
-                }
+                SshSignIn.OwnKey -> Group { privateKeyRows(entry, hasPrivateKey, mono) }
                 SshSignIn.Password -> Group {
                     row {
                         Field(
@@ -740,6 +695,54 @@ private fun LazyListScope.signInItems(
     }
 }
 
+/**
+ * The rows for a private key and, when the key needs one, its passphrase. [saved] says that a key is saved
+ * already, which an empty field keeps.
+ */
+internal fun GroupScope.privateKeyRows(entry: SecretEntry, saved: Boolean, mono: FontFamily, keyModifier: Modifier = Modifier) {
+    row {
+        // A pasted key is hidden like a password, so it does not show on screen or in a
+        // screenshot until the user asks to see it.
+        var shown by remember { mutableStateOf(false) }
+        Field(
+            label = stringResource(R.string.host_ssh_private_key),
+            value = entry.privateKey,
+            onValue = { entry.privateKey = it },
+            placeholder = stringResource(if (saved) R.string.host_ssh_saved else R.string.host_ssh_private_key_placeholder),
+            style = RaxType.footnote.copy(fontFamily = mono),
+            keyboard = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+            modifier = keyModifier,
+            // Still a multi-line field while hidden, so a pasted key keeps its line breaks.
+            singleLine = false,
+            maxLines = if (shown) 8 else 1,
+            hidden = !shown,
+            trailing = if (entry.privateKey.isEmpty()) null else {
+                {
+                    IconAction(
+                        if (shown) R.drawable.ic_visibility_off else R.drawable.ic_visibility,
+                        stringResource(if (shown) R.string.host_ssh_hide_key else R.string.host_ssh_show_key),
+                        { shown = !shown },
+                        tint = Rax.colors.link,
+                    )
+                }
+            },
+        )
+    }
+    if (entry.keyCheck == SshKeys.Check.NeedsPassphrase || entry.keyCheck == SshKeys.Check.WrongPassphrase || entry.passphrase.isNotEmpty()) {
+        row {
+            Field(
+                label = stringResource(R.string.host_ssh_passphrase),
+                value = entry.passphrase,
+                onValue = { entry.passphrase = it },
+                placeholder = "",
+                style = RaxType.body,
+                keyboard = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                hidden = true,
+            )
+        }
+    }
+}
+
 data class ServerSummary(val version: String, val newerThanRax: Boolean)
 
 sealed interface HostCheck {
@@ -749,7 +752,7 @@ sealed interface HostCheck {
 
 /** What the editor needs for a host that Rax reaches through SSH. */
 class SshEditing(
-    /** The line for authorized_keys of the key Rax made on this phone, made the first time it is asked for. */
+    /** The line for authorized_keys of the phone's key. Rax makes its key the first time this is asked for. */
     val phoneKey: suspend () -> String,
     /** Whether a private key or a password is saved for the host. */
     val hasPrivateKey: Boolean,
@@ -768,7 +771,7 @@ class SshEditing(
 data class SshSecrets(val privateKey: String?, val passphrase: String, val password: String?)
 
 @Composable
-private fun Field(
+internal fun Field(
     label: String,
     value: String,
     onValue: (String) -> Unit,

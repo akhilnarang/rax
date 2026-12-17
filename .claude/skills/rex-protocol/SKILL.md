@@ -286,6 +286,11 @@ refused. Decisions on top:
   and the local network permission apply to the jump host, the first computer Rax dials.
 - What to sign in with is read at each sign-in, so a new password applies at the next one without
   rebuilding the host.
+- `SshSignIn.PhoneKey` signs in with the phone's key: the keystore key Rax made (`PhoneKey`), or
+  the private key the user imported under Settings → SSH key, which `SshStore` keeps encrypted.
+  `AppGraph.sshKey` is its line for `authorized_keys`. When the user imports or removes a key, the
+  hosts that use the phone's key are retried as if the user had asked, so a host the old key was
+  refused on tries the new one.
 
 ## When Rex updates
 

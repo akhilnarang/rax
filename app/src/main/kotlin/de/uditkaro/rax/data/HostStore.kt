@@ -43,10 +43,10 @@ data class Host(
 
 @Serializable
 enum class SshSignIn {
-    /** The key Rax made on this phone, see [PhoneKey]. */
+    /** The phone's key: the one Rax made, see [PhoneKey], or the one the user imported in its place. */
     PhoneKey,
 
-    /** A private key the user pasted. */
+    /** A private key the user pasted for this host. */
     OwnKey,
     Password,
 }

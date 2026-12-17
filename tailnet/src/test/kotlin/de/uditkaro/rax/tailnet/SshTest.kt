@@ -64,4 +64,15 @@ class SshTest {
         assertNull(SshKeys.fingerprint("not a key"))
         assertNull(SshKeys.fingerprint("ssh-ed25519 !!!"))
     }
+
+    @Test
+    fun keyTypesAreNamedAsPeopleNameThem() {
+        val blob = "AAAAC3NzaC1lZDI1NTE5AAAAIIf9izxMyKYvsylBru9PY4xZ5qHTqhKR6ici//iaAo9I"
+        assertEquals("Ed25519", SshKeys.type("ssh-ed25519 $blob someone@host"))
+        assertEquals("ECDSA P-256", SshKeys.type("ecdsa-sha2-nistp256 $blob"))
+        assertEquals("RSA", SshKeys.type("  ssh-rsa $blob  "))
+        // A kind without a common name keeps the name SSH gives it.
+        assertEquals("sk-ssh-ed25519@openssh.com", SshKeys.type("sk-ssh-ed25519@openssh.com $blob"))
+        assertNull(SshKeys.type("not a key"))
+    }
 }

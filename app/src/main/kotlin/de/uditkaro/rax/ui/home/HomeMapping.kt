@@ -366,8 +366,7 @@ private fun sshProblemText(r: Resources, problem: Problem.Ssh, host: Host, viaTa
         SshFailure.Reason.Unreachable -> r.getString(R.string.problem_ssh_unreachable, name)
         SshFailure.Reason.SignIn -> r.getString(
             when (signIn) {
-                SshSignIn.PhoneKey -> R.string.problem_ssh_phone_key
-                SshSignIn.OwnKey -> R.string.problem_ssh_own_key
+                SshSignIn.PhoneKey, SshSignIn.OwnKey -> R.string.problem_ssh_key
                 SshSignIn.Password -> R.string.problem_ssh_password
             },
             name,
