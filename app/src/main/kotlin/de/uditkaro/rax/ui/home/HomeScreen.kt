@@ -353,7 +353,7 @@ private fun SessionGroupView(session: SessionGroup, actions: HomeActions, modifi
 private fun TabRowView(tab: TabRow, onOpen: (TabRow) -> Unit, showSession: Boolean) {
     val c = Rax.colors
     RowBase(onClick = { onOpen(tab) }) {
-        ProgramGlyph(tab.program, tab.programName, tab.icon)
+        ProgramGlyph(tab.tile, behind = tab.behind)
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(

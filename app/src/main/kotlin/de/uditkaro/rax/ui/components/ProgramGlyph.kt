@@ -2,6 +2,8 @@ package de.uditkaro.rax.ui.components
 
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,33 +25,68 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.uditkaro.rax.R
 import de.uditkaro.rax.theme.TextFamily
+import kotlin.math.pow
 
 /** What kind of program a pane runs, which decides the mark next to its name. */
 enum class ProgramKind { Shell, Agent, Editor, Other }
 
-/** A program's logo on its coloured tile, which is 1.3 times as wide as [height], as in Rex. */
+/** What a pane's tile shows: the logo [icon], else the mark of its [kind], else the first letter of [name]. */
+data class PaneTile(val kind: ProgramKind, val name: String, @DrawableRes val icon: Int?)
+
+/**
+ * A tab's panes as Rex shows them: the tile of [front], and the tiles of up to two of [behind] stacked behind
+ * it, each smaller than the one in front of it, with its top showing above that one.
+ *
+ * The glyph takes the room of one tile, [height] tall and 1.3 times as wide, as in Rex. A stack is taller, and
+ * its middle is the middle of that room, so tabs with and without splits line up in a list.
+ */
 @Composable
 fun ProgramGlyph(
-    kind: ProgramKind,
-    name: String,
-    @DrawableRes icon: Int?,
+    front: PaneTile,
     modifier: Modifier = Modifier,
+    behind: List<PaneTile> = emptyList(),
     height: Dp = 32.dp,
 ) {
+    val tiles = listOf(front) + behind.take(STACK_MAX - 1)
+    val heights = List(tiles.size) { height * STACK_SCALE.pow(it) }
+    // How far each tile's top is above the front tile's.
+    val rises = heights.runningFold(0.dp) { rise, tileHeight -> rise + tileHeight * STACK_PEEK }
+    val stackRise = rises[tiles.lastIndex]
+    Box(modifier.size(width = height * TILE_ASPECT, height = height).requiredHeight(height + stackRise)) {
+        for (i in tiles.indices.reversed()) {
+            Tile(tiles[i], heights[i], Modifier.align(Alignment.TopCenter).offset(y = stackRise - rises[i]))
+        }
+    }
+}
+
+/** The most tiles a stack shows, as in Rex's vertical tabs. */
+private const val STACK_MAX = 3
+
+/** The size of a tile behind another, as a share of the one in front of it. */
+private const val STACK_SCALE = 5f / 6f
+
+/** How much of a tile shows above the tile in front of it, as a share of that tile's height. */
+private const val STACK_PEEK = 1f / 6f
+
+private const val TILE_ASPECT = 1.3f
+
+/** One program's logo on its coloured tile. */
+@Composable
+private fun Tile(tile: PaneTile, height: Dp, modifier: Modifier = Modifier) {
     val colors = when {
-        icon != null -> logoColors[icon] ?: plainColors
-        kind == ProgramKind.Shell -> shellColors
+        tile.icon != null -> logoColors[tile.icon] ?: plainColors
+        tile.kind == ProgramKind.Shell -> shellColors
         else -> plainColors
     }
     Box(
-        modifier.size(width = height * 1.3f, height = height).drawBehind { drawTile(colors.tile) },
+        modifier.size(width = height * TILE_ASPECT, height = height).drawBehind { drawTile(colors.tile) },
         contentAlignment = Alignment.Center,
     ) {
         when {
-            icon != null -> RaxIcon(icon, null, tint = colors.logo, size = height * 0.56f)
-            kind == ProgramKind.Shell -> RaxIcon(R.drawable.ic_terminal, null, tint = colors.logo, size = height * 0.62f)
+            tile.icon != null -> RaxIcon(tile.icon, null, tint = colors.logo, size = height * 0.56f)
+            tile.kind == ProgramKind.Shell -> RaxIcon(R.drawable.ic_terminal, null, tint = colors.logo, size = height * 0.62f)
             else -> Text(
-                name.trim().firstOrNull()?.uppercase() ?: "?",
+                tile.name.trim().firstOrNull()?.uppercase() ?: "?",
                 Modifier.clearAndSetSemantics {},
                 style = TextStyle(
                     fontFamily = TextFamily,

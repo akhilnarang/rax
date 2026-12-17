@@ -1,10 +1,9 @@
 package de.uditkaro.rax.ui.home
 
-import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Immutable
 import de.uditkaro.rax.data.Host
 import de.uditkaro.rax.tailnet.TailnetStatus
-import de.uditkaro.rax.ui.components.ProgramKind
+import de.uditkaro.rax.ui.components.PaneTile
 
 /** What Home draws, built from the hosts the user added and what each connected Rex reports. */
 @Immutable
@@ -71,9 +70,10 @@ data class TabRow(
     val title: String,
     /** The second line: what waits, or the program and where it runs. */
     val detail: String?,
-    val program: ProgramKind,
-    val programName: String,
-    @DrawableRes val icon: Int?,
+    /** The tile of the row's pane. */
+    val tile: PaneTile,
+    /** The tiles of the tab's other panes, in the tab's order. */
+    val behind: List<PaneTile>,
     val waiting: Boolean,
     /** When the program started to wait, in milliseconds since the epoch, if it says. */
     val waitingSince: Long? = null,

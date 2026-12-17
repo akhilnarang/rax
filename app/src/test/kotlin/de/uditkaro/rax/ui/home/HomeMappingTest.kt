@@ -23,6 +23,7 @@ import de.uditkaro.rax.rex.SshFailure
 import de.uditkaro.rax.rex.Welcome
 import de.uditkaro.rax.rex.WindowView
 import de.uditkaro.rax.tailnet.TailnetStatus
+import de.uditkaro.rax.ui.components.PaneTile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -146,6 +147,32 @@ class HomeMappingTest {
         assertEquals(true, tabRow(r, "h", "s", "s", window, 0, blocks)?.waiting)
         // Without a pane that waits, the tab opens its focused pane.
         assertEquals("a", tabPane(window, mapOf("a" to BlockFacts("s", statusRead = true))))
+    }
+
+    @Test
+    fun aTabStacksItsOtherPanesBehindThePaneItShows() {
+        val window = WindowView(
+            id = "w",
+            focusedBlockId = "b",
+            layers = listOf(LayerView(blocks = listOf(BlockView(id = "a"), BlockView(id = "b"), BlockView(id = "c")))),
+        )
+        fun running(name: String) = BlockFacts("s", process = ProcessReport(foreground = process(name)), statusRead = true)
+        val blocks = mapOf("a" to running("nvim"), "b" to running("git"), "c" to running("zsh"))
+        val nvim = paneTile(blocks["a"])
+        val git = paneTile(blocks["b"])
+        val zsh = paneTile(blocks["c"])
+        assertEquals(3, setOf(nvim, git, zsh).size)
+
+        val row = tabRow(r, "h", "s", "s", window, 0, blocks)!!
+        assertEquals(git, row.tile)
+        assertEquals(listOf(nvim, zsh), row.behind)
+        // A row for one pane has that pane in front.
+        val shown = tabRow(r, "h", "s", "s", window, 0, blocks, pane = "c")!!
+        assertEquals(zsh, shown.tile)
+        assertEquals(listOf(nvim, git), shown.behind)
+        // A tab with one pane has no stack.
+        val single = WindowView(id = "w", layers = listOf(LayerView(blocks = listOf(BlockView(id = "a")))))
+        assertEquals(emptyList<PaneTile>(), tabRow(r, "h", "s", "s", single, 0, blocks)!!.behind)
     }
 
     private val lan = Host(id = "a", name = "A", address = "192.168.1.20")

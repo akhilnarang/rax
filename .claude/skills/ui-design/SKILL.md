@@ -89,6 +89,11 @@ grey on dark grey (`ProgramLogoColors.kt`). Tiles keep their colours in every th
 stays visible in light and dark ones. Like Rex's, each tile has a soft light from the top, a thin
 light rim inside the edge and a faint dark line around it (`drawTile` in `ProgramGlyph.kt`).
 
+A tab with more than one pane shows a stack of tiles, as Rex's vertical tabs do: the pane the tab
+opens in front, and up to two of its other panes behind it. Each tile behind is five sixths the
+size of the one in front of it, and its top shows a sixth of that tile's height above it. The
+stack is centred where a single tile would be, so a row keeps its height.
+
 A bottom sheet is a `RaxSheet`. It keeps the screen behind it dimmed while the user drags it, and
 the dim fades only when the sheet leaves. Material's own sheet drops its dim as soon as a drag
 passes the point where letting go would close it. A sheet stays below the status bar. Material's

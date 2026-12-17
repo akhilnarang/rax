@@ -17,6 +17,7 @@ import de.uditkaro.rax.rex.RexEndpoint
 import de.uditkaro.rax.rex.SshFailure
 import de.uditkaro.rax.rex.WindowView
 import de.uditkaro.rax.tailnet.TailnetStatus
+import de.uditkaro.rax.ui.components.PaneTile
 import de.uditkaro.rax.ui.components.ProgramKind
 import java.time.OffsetDateTime
 
@@ -28,8 +29,12 @@ private val agents = setOf(
 )
 private val defaultWindowLabel = Regex("^Window [0-9a-f]{8}$")
 
+/** The ID of the agent that reports from the pane, if one does. */
+private val BlockFacts.app: String?
+    get() = status.values.firstNotNullOfOrNull { it.effectiveApp ?: it.app }
+
 fun programKind(name: String?, facts: BlockFacts?): ProgramKind {
-    val app = facts?.status?.values?.firstNotNullOfOrNull { it.effectiveApp ?: it.app }
+    val app = facts?.app
     val n = (name ?: "").lowercase()
     return when {
         app != null || n in agents -> ProgramKind.Agent
@@ -394,6 +399,13 @@ private fun sshProblemText(r: Resources, problem: Problem.Ssh, host: Host, viaTa
 /** The longest detail from the computer that a problem line shows. */
 private const val DETAIL_MAX = 160
 
+/** The tile of a pane with [facts]. */
+fun paneTile(facts: BlockFacts?): PaneTile {
+    val program = facts?.programName
+    val app = facts?.app
+    return PaneTile(programKind(program, facts), app?.let(::appName) ?: program.orEmpty(), programIcon(app, facts?.process))
+}
+
 /** The first pane of [window] whose program waits for the user, or null. */
 fun waitingPane(window: WindowView, blocks: Map<String, BlockFacts>): String? =
     window.blocks.filter { it.isTerminal }.mapNotNull { it.id }.firstOrNull { blocks[it]?.waiting != null }
@@ -420,12 +432,11 @@ fun tabRow(
     val paneId = pane ?: tabPane(window, blocks)
     val facts = paneId?.let { blocks[it] }
     val program = facts?.programName
-    val kind = programKind(program, facts)
+    val tile = paneTile(facts)
     val customLabel = window.label?.takeIf { it.isNotBlank() && !defaultWindowLabel.matches(it) }
-    val app = facts?.status?.values?.firstNotNullOfOrNull { it.effectiveApp ?: it.app }
-    val agentName = app?.let(::appName)
+    val agentName = facts?.app?.let(::appName)
     val title = customLabel
-        ?: (if (kind != ProgramKind.Shell) facts?.title?.takeIf { it.isNotBlank() } else null)
+        ?: (if (tile.kind != ProgramKind.Shell) facts?.title?.takeIf { it.isNotBlank() } else null)
         ?: agentName
         ?: program
         ?: r.getString(R.string.tab_fallback, index + 1)
@@ -447,9 +458,8 @@ fun tabRow(
         paneId = paneId,
         title = title,
         detail = detail,
-        program = kind,
-        programName = agentName ?: program ?: title,
-        icon = programIcon(app, facts?.process),
+        tile = tile,
+        behind = window.blocks.filter { it.isTerminal && it.id != null && it.id != paneId }.map { paneTile(blocks[it.id]) },
         waiting = waiting != null,
         waitingSince = waiting?.updatedAt?.let { runCatching { OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull() },
     )
