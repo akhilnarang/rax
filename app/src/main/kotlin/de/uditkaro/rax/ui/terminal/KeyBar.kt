@@ -6,7 +6,10 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,6 +34,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -40,7 +44,8 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import de.uditkaro.rax.R
@@ -71,20 +76,23 @@ fun KeyBar(terminal: GhosttyTerminalState, enabled: Boolean, onHideKeyboard: () 
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // The keys share the width, so all of them fit on a narrow phone.
-        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            val key = Modifier.weight(1f)
-            Key(TermKey.Esc.cap, key, label = stringResource(R.string.key_esc), enabled = enabled, padding = 2.dp, onTap = { terminal.press(TermKey.Esc) })
-            Key("ctrl", key, label = stringResource(R.string.key_ctrl), state = ctrl, enabled = enabled, padding = 2.dp, onTap = { extraKeys.toggleCtrl() })
-            Key("alt", key, label = stringResource(R.string.key_alt), state = alt, enabled = enabled, padding = 2.dp, onTap = { extraKeys.toggleAlt() })
-            Key(
-                TermKey.Tab.cap, key, label = stringResource(R.string.key_tab), enabled = enabled, padding = 2.dp,
-                onHold = { terminal.press(TermKey.ShiftTab) }, onTap = { terminal.press(TermKey.Tab) },
-            )
-            for (arrow in listOf(TermKey.Left, TermKey.Up, TermKey.Down, TermKey.Right)) {
+        BoxWithConstraints(Modifier.weight(1f)) {
+            val caps = capStyle(listOfNotNull(TermKey.Esc.cap, "ctrl", "alt", TermKey.Tab.cap), (maxWidth - KEY_GAP * 7) / 8 - CAP_PADDING * 2, KEY_HEIGHT)
+            Row(horizontalArrangement = Arrangement.spacedBy(KEY_GAP)) {
+                val key = Modifier.weight(1f)
+                Key(TermKey.Esc.cap, key, label = stringResource(R.string.key_esc), enabled = enabled, padding = CAP_PADDING, capStyle = caps, onTap = { terminal.press(TermKey.Esc) })
+                Key("ctrl", key, label = stringResource(R.string.key_ctrl), state = ctrl, enabled = enabled, padding = CAP_PADDING, capStyle = caps, onTap = { extraKeys.toggleCtrl() })
+                Key("alt", key, label = stringResource(R.string.key_alt), state = alt, enabled = enabled, padding = CAP_PADDING, capStyle = caps, onTap = { extraKeys.toggleAlt() })
                 Key(
-                    modifier = key, icon = arrow.icon, label = stringResource(arrow.description), repeat = true, enabled = enabled, padding = 2.dp,
-                    onTap = { terminal.press(arrow) },
+                    TermKey.Tab.cap, key, label = stringResource(R.string.key_tab), enabled = enabled, padding = CAP_PADDING, capStyle = caps,
+                    onHold = { terminal.press(TermKey.ShiftTab) }, onTap = { terminal.press(TermKey.Tab) },
                 )
+                for (arrow in listOf(TermKey.Left, TermKey.Up, TermKey.Down, TermKey.Right)) {
+                    Key(
+                        modifier = key, icon = arrow.icon, label = stringResource(arrow.description), repeat = true, enabled = enabled, padding = CAP_PADDING,
+                        onTap = { terminal.press(arrow) },
+                    )
+                }
             }
         }
         Spacer(Modifier.width(6.dp))
@@ -93,8 +101,8 @@ fun KeyBar(terminal: GhosttyTerminalState, enabled: Boolean, onHideKeyboard: () 
 }
 
 /**
- * One key. [onHold] fires instead of [onTap] after a long press; with [repeat], holding repeats
- * [onTap] the way a hardware key does.
+ * One key. [onHold] fires instead of [onTap] after a long press. With [repeat], [onTap] fires on
+ * the press and repeats while the key is held, the way a hardware key does.
  */
 @Composable
 fun Key(
@@ -107,8 +115,9 @@ fun Key(
     plain: Boolean = false,
     accent: Boolean = false,
     enabled: Boolean = true,
-    height: Dp = 40.dp,
+    height: Dp = KEY_HEIGHT,
     padding: Dp = 12.dp,
+    capStyle: TextStyle = RaxType.subhead,
     onHold: (() -> Unit)? = null,
     onTap: () -> Unit,
 ) {
@@ -161,21 +170,26 @@ fun Key(
                     // The key can turn off under the finger, which ends this gesture early.
                     try {
                         haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                        val first = withTimeoutOrNull(LONG_PRESS_MS) { waitForRelease() }
                         val h = hold
-                        when {
-                            first == Release.Up -> tap()
-                            first == Release.Cancelled -> Unit
-                            h != null -> {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                h()
-                                waitForRelease()
-                            }
-                            repeat -> {
+                        if (repeat && h == null) {
+                            tap()
+                            var wait = LONG_PRESS_MS
+                            while (withTimeoutOrNull(wait) { waitForRelease() } == null) {
                                 tap()
-                                while (withTimeoutOrNull(REPEAT_MS) { waitForRelease() } == null) tap()
+                                wait = REPEAT_MS
                             }
-                            else -> if (waitForRelease() == Release.Up) tap()
+                        } else {
+                            val first = withTimeoutOrNull(LONG_PRESS_MS) { waitForRelease() }
+                            when {
+                                first == Release.Up -> tap()
+                                first == Release.Cancelled -> Unit
+                                h != null -> {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    h()
+                                    waitForRelease()
+                                }
+                                else -> if (waitForRelease() == Release.Up) tap()
+                            }
                         }
                     } finally {
                         pressed = false
@@ -188,7 +202,7 @@ fun Key(
         if (icon != null) {
             RaxIcon(icon, null, tint = content, size = 22.dp)
         } else if (text != null) {
-            Text(text, style = RaxType.subhead.copy(fontWeight = FontWeight.Medium), color = content, maxLines = 1, softWrap = false)
+            Text(text, style = capStyle, color = content, maxLines = 1, softWrap = false)
         }
     }
 }
@@ -200,6 +214,36 @@ private suspend fun androidx.compose.ui.input.pointer.AwaitPointerEventScope.wai
 
 private const val LONG_PRESS_MS = 420L
 private const val REPEAT_MS = 60L
+
+private val KEY_HEIGHT = 40.dp
+private val KEY_GAP = 4.dp
+
+/** The room at each side of a cap on a key that shares a bar's width. */
+private val CAP_PADDING = 4.dp
+
+/**
+ * The style for the caps of one bar: the usual one at the largest size, up to its own, at which each of
+ * [caps] fits a key of [keyWidth] by [keyHeight]. A large font size setting makes the caps grow until the
+ * widest fills its key, and all of them stay one size.
+ */
+@Composable
+private fun capStyle(caps: List<String>, keyWidth: Dp, keyHeight: Dp): TextStyle {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    return remember(caps, keyWidth, keyHeight, density, measurer) {
+        val width = with(density) { keyWidth.toPx() }
+        val height = with(density) { keyHeight.toPx() }
+        var style = RaxType.subhead
+        // Glyphs do not scale exactly with the size, so a scaled style is measured again.
+        repeat(3) {
+            val sizes = caps.map { measurer.measure(it, style, softWrap = false, maxLines = 1).size }
+            val fit = minOf(width / sizes.maxOf { it.width }, height / sizes.maxOf { it.height })
+            if (fit >= 1f) return@remember style
+            style = style.copy(fontSize = style.fontSize * fit, lineHeight = style.lineHeight * fit)
+        }
+        style
+    }
+}
 
 /** The keys a pane needs most without the keyboard: answering a prompt, moving through a menu. */
 @Composable
@@ -233,5 +277,55 @@ fun Dock(
             onTap = { terminal.press(TermKey.Enter) },
         )
         Key(icon = R.drawable.ic_keyboard_command_key, label = stringResource(R.string.key_more), plain = true, enabled = enabled, height = 48.dp, onTap = onMore)
+    }
+}
+
+/**
+ * The keys that do not fit on the dock, in its place until [onClose]. It covers the bottom of the
+ * terminal the way the keyboard does, without a dim, and the rows move up so the last line and the
+ * cursor stay in sight. Paste closes it, and the other keys leave it open.
+ */
+@Composable
+fun MoreKeys(terminal: GhosttyTerminalState, enabled: Boolean, onClose: () -> Unit, modifier: Modifier = Modifier) {
+    val c = Rax.colors
+    Row(
+        modifier.fillMaxWidth().background(c.sheet).padding(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // Seven keys a row, related keys next to each other: Tab and the Ctrl keys, then moving along the line and
+        // the page, and paste.
+        val first = listOf(TermKey.Tab, TermKey.ShiftTab, TermKey.CtrlC, TermKey.CtrlD, TermKey.CtrlZ, TermKey.CtrlL, TermKey.CtrlR)
+        val second = listOf(TermKey.Left, TermKey.Right, TermKey.Home, TermKey.End, TermKey.PageUp, TermKey.PageDown)
+        val paste = stringResource(R.string.key_paste)
+        BoxWithConstraints(Modifier.weight(1f)) {
+            val height = 48.dp
+            val caps = capStyle((first + second).mapNotNull { it.cap } + paste, (maxWidth - KEY_GAP * 6) / 7 - CAP_PADDING * 2, height)
+            val keyOf: @Composable RowScope.(TermKey) -> Unit = { key ->
+                Key(
+                    text = key.cap,
+                    modifier = Modifier.weight(1f),
+                    icon = key.icon,
+                    label = stringResource(key.description),
+                    repeat = key == TermKey.Left || key == TermKey.Right,
+                    enabled = enabled,
+                    height = height,
+                    padding = CAP_PADDING,
+                    capStyle = caps,
+                    onTap = { terminal.press(key) },
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(KEY_GAP)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(KEY_GAP)) { for (k in first) keyOf(k) }
+                Row(horizontalArrangement = Arrangement.spacedBy(KEY_GAP)) {
+                    for (k in second) keyOf(k)
+                    Key(paste, Modifier.weight(1f), enabled = enabled, height = height, padding = CAP_PADDING, capStyle = caps, onTap = {
+                        onClose()
+                        terminal.paste()
+                    })
+                }
+            }
+        }
+        Spacer(Modifier.width(6.dp))
+        Key(icon = R.drawable.ic_close, label = stringResource(R.string.more_keys_close), plain = true, onTap = onClose)
     }
 }

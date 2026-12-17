@@ -60,10 +60,13 @@ screen. It shows one pane at a time and can switch panes.
   attaches to it, so a new emulator tells Rex the phone's size even when the grid stays the same.
 - The keyboard, with the key bar or the text box above it, covers the bottom of the terminal and
   changes no size, so the program sees no resize and does not redraw when the keyboard opens or
-  closes. `TerminalScreen` keeps the dock's space under the bar and gives the terminal the covered
-  height as `contentPadding`. In `SCROLL_UNDER` mode the rows move up until the last row with
-  content is above the padding, but no further than keeps the visible cursor in sight. In a short
-  window the whole screen first moves up by the top bar's height.
+  closes. More keys covers it the same way. `TerminalScreen` keeps the dock's space under the bar
+  and gives the terminal the covered height as `contentPadding`. In `SCROLL_UNDER` mode the rows
+  move up until the last row with content is above the padding, but no further than keeps the
+  visible cursor in sight. In a short window, while the keyboard is open, the whole screen first
+  moves up by the top bar's height. The key bar and the moved rows come only while the keyboard
+  types into the terminal, that is while the terminal has focus and its window does too. A
+  dialog's text field, such as rename's, takes the window's focus.
 - The last grid sent to Rex is kept for the whole process. A new emulator is resized to it on
   `terminalThread` before it shows, so rewrapping a long scrollback stays off the main thread, also
   for the first pane a screen opens.
@@ -91,6 +94,9 @@ screen. It shows one pane at a time and can switch panes.
   again with `show(target, restart = true)`, and the last screen shows as Reconnecting until the
   new snapshot arrives. `onCleared`
   releases, cancels the stream (which closes the socket with 1000), and closes the emulator.
+- `show`, `onVisible`, `onHidden` and `onCleared` tell `AppGraph.paneOnScreen` which pane the user
+  sees, or that there is none, so the alerts can skip that pane. A screen that leaves after the
+  next screen has shown its pane does not clear it.
 - Retry on the same pane keeps it owned, so its size does not go to the desktop and back. Keys that
   the old `PaneInput` still has, such as the rest of a paste, go out before keys typed after it.
 
@@ -114,6 +120,9 @@ area is never blank without a reason on screen:
 - Retry reconnects the host (and starts the tailnet node for tailnet hosts) and restarts the
   stream with `show(target, restart = true)`.
 - `ElsewhereOwned`, `Closed` and `Unavailable` are messages with one action: Use here, Back, Back.
+- Over the last screen, a message is a card at the top, and the screen under it still scrolls and
+  selects. The emulator's input goes nowhere until the view is `Live` or `Reconnecting` again, so
+  a tap or a scroll in a program that reads the mouse does not reach the pane.
 
 The screen also shows `Loading` while the terminal font loads, because a session can be ready
 before its font.
@@ -128,6 +137,10 @@ shows while the new one loads. When the shown pane closes (status `Closed`), the
 another pane of the tab, or to another tab. It picks from the view it has, without the closed
 pane, because the view can still list that pane for a moment.
 
+A tab picked in the top bar's menu, or opened without a pane, shows the pane that `tabPane` in
+`HomeMapping.kt` picks: the pane that waits, if one does, else the tab's main pane. Home's rows use
+the same rule.
+
 Split and New tab run through `openPane`, one at a time. A spinner takes the place of the actions
 menu until Rex answers, and the screen then shows the new pane.
 
@@ -139,4 +152,7 @@ so it keeps its emulator. Any other notification opens the pane on top of Home.
 - A session can be shown by one `GhosttyTerminal` at a time. Attaching it to a second one throws
   "session is already attached to another host".
 - `close()` frees the native terminal later, on the main thread.
+- When the view's grid gets another column count, the scrollback rewraps on a background thread.
+  Until it is done, the view keeps its last frame, and calls on the main thread that need the
+  terminal, such as keys, wait for it.
 - `TerminalPreview` in the settings makes its own sessions, apart from any pane.

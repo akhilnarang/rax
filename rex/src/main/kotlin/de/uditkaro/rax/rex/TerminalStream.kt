@@ -67,7 +67,7 @@ class TerminalStream(
         var rejects = 0
 
         while (isActive) {
-            host.client.state.first { it is RexClient.State.Connected }
+            if (resume != null) host.client.state.first { it is RexClient.State.Connected } else host.state.first { it.canConnectData() }
             val hello: ByteArray = if (resume != null) {
                 ByteBuffer.allocate(25).order(ByteOrder.LITTLE_ENDIAN)
                     .put(0x02).put(resume.token).putLong(received).array()
@@ -88,7 +88,6 @@ class TerminalStream(
                 }
                 val value = ticket.getOrNull()?.let { runCatching { Base64.getUrlDecoder().decode(it) }.getOrNull() }
                 if (value == null || value.size != TICKET_BYTES) {
-                    // Usually the session is not attached yet on a fresh connection.
                     delay(backoff(failures++))
                     continue
                 }
@@ -228,6 +227,14 @@ class TerminalStream(
         }
         awaitClose()
     }
+
+    /**
+     * Whether a `data.connect` for the pane can work on this connection: Rex refuses it until the
+     * session is attached. A session Rex did not attach, or one that is gone, gets the call too,
+     * so its answer says what happened to the pane.
+     */
+    private fun HostState.canConnectData(): Boolean =
+        ready && link is RexClient.State.Connected && session(sessionId)?.attach != Attach.Pending
 
     private fun dataRequest() =
         Request.Builder().url(host.endpoint.dataUrl).header("Sec-WebSocket-Protocol", SUBPROTOCOL).build()

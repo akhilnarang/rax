@@ -46,6 +46,11 @@ class FakeRex : Closeable {
     /** Answers a request before the defaults do. Returns true if it answered, or will later. */
     @Volatile var onRequest: (Control, Request) -> Boolean = { _, _ -> false }
 
+    /** An HTTP status the control endpoint answers instead of opening the connection, such as 403. */
+    @Volatile var refuseControl: Int? = null
+    /** Every request for the control endpoint, refused ones included. */
+    val controlAttempts = AtomicInteger()
+
     /** What the data endpoint does with each new connection. */
     @Volatile var onData: (Data) -> Unit = {}
 
@@ -62,7 +67,12 @@ class FakeRex : Closeable {
     init {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
-                "/api/control" -> MockResponse.Builder().webSocketUpgrade(Control()).build()
+                "/api/control" -> {
+                    controlAttempts.incrementAndGet()
+                    val refused = refuseControl
+                    if (refused != null) MockResponse.Builder().code(refused).body("""{"error":"not admitted"}""").build()
+                    else MockResponse.Builder().webSocketUpgrade(Control()).build()
+                }
                 "/api/data" -> MockResponse.Builder().webSocketUpgrade(Data()).build()
                 else -> MockResponse.Builder().code(404).build()
             }

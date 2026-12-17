@@ -10,6 +10,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -18,6 +19,7 @@ import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.fastCoerceAtLeast
 import androidx.compose.ui.util.fastCoerceIn
 import io.github.xchacha20_poly1305.libghostty.GhosttyCellFlags
@@ -46,6 +48,7 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sign
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
@@ -107,13 +110,27 @@ internal class TerminalController(
     private var paddingMode = GhosttyContentPaddingMode.SCROLL_UNDER
 
     /**
-     * How far the grid is shifted down from the top of the view: into the top padding at the top of the scrollback,
-     * or up (negative) at the bottom, so the last row with content clears the bottom padding.
+     * How far the rows of the terminal's viewport are shifted down from the top of the view: by up to a row between
+     * the ends of the scrollback, which moves by pixels, into the top padding at its top, or up (negative) at its
+     * bottom, so the last row with content clears the bottom padding. See [overscrollRange].
      */
-    private var overscroll by mutableFloatStateOf(0f)
+    private var overscroll = 0f
+
+    /**
+     * Where the top edge of the rows of [render] is drawn in the view. The grid and its overlay are drawn in layers
+     * moved down by this, so a change of it alone moves them without drawing them again. A scroll moves it at once by
+     * as far as the content moved, while [render] still has the rows of the old viewport, and the frame that reads the
+     * new viewport sets it to [overscroll], so the new rows and their offset show in the same frame.
+     */
+    var gridTop by mutableFloatStateOf(0f)
+        private set
 
     /** Whether the bottom of the scrollback is shown at rest, so new output stays in sight. */
     private var followsBottom = true
+        set(value) {
+            field = value
+            state.followsBottom = value
+        }
 
     /** The last row with content the last time the viewport was at the bottom, or -1. */
     private var lastContentRow = -1
@@ -121,9 +138,13 @@ internal class TerminalController(
     /** The row of the visible cursor the last time the viewport was at the bottom, or -1. */
     private var lastCursorRow = -1
 
-    /** Where the grid's top left corner is drawn in the view. */
+    /** Where the grid's left edge is drawn in the view. */
+    val gridLeft: Float
+        get() = padding.left
+
+    /** Where the top left corner of the rows of [render] is drawn in the view. */
     val gridOrigin: Offset
-        get() = Offset(padding.left, overscroll)
+        get() = Offset(gridLeft, gridTop)
 
     var layoutCoordinates: LayoutCoordinates? = null
     var density = 1f
@@ -182,6 +203,9 @@ internal class TerminalController(
     /** The font size the pinch in progress applies when it ends. */
     private var pinchFontSize: TextUnit? = null
 
+    /** The selection drag in progress; see [startSelectionDrag]. */
+    private var selectionDrag: SelectionDrag? = null
+
     private val kittyImages = KittyImageCache()
 
     private val frameRequests = Channel<Unit>(Channel.CONFLATED)
@@ -196,7 +220,9 @@ internal class TerminalController(
         composingText = null
         render = GhosttyRenderState()
         state.scrollbar = render.scrollbar
+        selectionDrag = null
         overscroll = 0f
+        gridTop = 0f
         followsBottom = true
         lastContentRow = -1
         lastCursorRow = -1
@@ -211,7 +237,12 @@ internal class TerminalController(
     }
 
     fun setFont(fontFamily: FontFamily, fontSizePx: Float, resolver: FontFamily.Resolver) {
-        glyphs = GlyphPainter(fontFamily, fontSizePx, resolver)
+        useGlyphs(GlyphPainter(fontFamily, fontSizePx, resolver))
+    }
+
+    /** Measures and draws cells with [painter]. */
+    fun useGlyphs(painter: GlyphPainter) {
+        glyphs = painter
         if (selectionActive) clearSelection()
         relayout(force = true)
         // A pinch keeps the drawing scaled until its font size applies here.
@@ -231,7 +262,9 @@ internal class TerminalController(
         paddingMode = mode
         relayout()
         // Settled at once, so the rows follow padding that moves with an animation.
+        val before = overscroll
         settleOverscroll(render.scrollbar)
+        gridTop += overscroll - before
         requestFrame()
     }
 
@@ -256,7 +289,8 @@ internal class TerminalController(
         if (!force && newColumns == columns && newRows == rows) return
         columns = newColumns
         rows = newRows
-        session.resize(columns, rows, size.widthPx.roundToInt(), size.heightPx)
+        // The last frame stays on screen while the scrollback rewraps.
+        session.resizeInBackground(columns, rows, size.widthPx.roundToInt(), size.heightPx, ::requestFrame)
         requestFrame()
     }
 
@@ -288,11 +322,13 @@ internal class TerminalController(
         frameRequests.trySend(Unit)
     }
 
-    /** Updates the render state once per display frame while the terminal changes. */
+    /**
+     * Updates the render state once per display frame while the terminal changes. The update runs in the frame
+     * callback, so the frame that reads it also draws it.
+     */
     suspend fun runFrames() {
         for (request in frameRequests) {
-            withFrameNanos { }
-            when (updateFrame()) {
+            when (withFrameNanos { updateFrame(it) }) {
                 FrameResult.UPDATED -> onFrameUpdated()
                 FrameResult.UNCHANGED -> {}
                 FrameResult.DEFERRED -> {
@@ -305,8 +341,11 @@ internal class TerminalController(
 
     private enum class FrameResult { UPDATED, UNCHANGED, DEFERRED }
 
-    private fun updateFrame(): FrameResult {
+    private fun updateFrame(frameTimeNanos: Long): FrameResult {
         val session = session ?: return FrameResult.UNCHANGED
+        // The resize holds the terminal and requests a frame when it is done.
+        if (session.isResizing) return FrameResult.UNCHANGED
+        autoScrollSelection(frameTimeNanos)
         return session.withTerminal { terminal ->
             if (deferForSyncOutput(terminal)) {
                 return@withTerminal FrameResult.DEFERRED
@@ -318,6 +357,8 @@ internal class TerminalController(
                 lastCursorRow = if (render.cursorVisible) render.cursorRow else -1
             }
             settleOverscroll(render.scrollbar)
+            // render has the rows of the terminal's viewport now.
+            gridTop = overscroll
             if (!changed) {
                 return@withTerminal FrameResult.UNCHANGED
             }
@@ -411,12 +452,13 @@ internal class TerminalController(
 
     // Input
 
-    private fun send(bytes: ByteArray, typed: Boolean = false) {
-        val session = session ?: return
-        if (bytes.isEmpty()) return
+    /** Returns whether [bytes] went to the session. */
+    private fun send(bytes: ByteArray, typed: Boolean = false): Boolean {
+        val session = session ?: return false
+        if (bytes.isEmpty()) return false
         if (session.isFinished) {
             onFinishedSessionKey()
-            return
+            return false
         }
         if (selectionActive) clearSelection()
         if (!render.scrollbar.isAtBottom || !followsBottom) {
@@ -424,6 +466,7 @@ internal class TerminalController(
         }
         holdBlinkSolid()
         if (typed) session.sendTypedInput(bytes) else session.sendRawInput(bytes)
+        return true
     }
 
     fun sendText(text: String) {
@@ -561,20 +604,20 @@ internal class TerminalController(
         else pasteText(clipboard.getText() ?: return)
     }
 
-    /** Pastes [text], asking first when it could run commands by itself. */
-    fun pasteText(text: String) {
+    /** Pastes [text], asking first when it could run commands by itself; see [GhosttyTerminalState.pasteText]. */
+    fun pasteText(text: String, onPasted: (() -> Unit)? = null) {
         if (text.isEmpty()) return
         val safe = session?.withTerminal { it.isPasteSafe(text) } ?: return
         if (safe) {
-            sendPaste(text)
+            sendPaste(text, onPasted)
         } else {
-            state.dialogRequest = GhosttyTerminalState.DialogRequest.UnsafePaste { sendPaste(text) }
+            state.dialogRequest = GhosttyTerminalState.DialogRequest.UnsafePaste { sendPaste(text, onPasted) }
         }
     }
 
-    private fun sendPaste(text: String) {
+    private fun sendPaste(text: String, onPasted: (() -> Unit)?) {
         val bytes = session?.withTerminal { it.encodePaste(text) } ?: return
-        send(bytes)
+        if (send(bytes)) onPasted?.invoke()
     }
 
     fun copySelection() {
@@ -625,28 +668,99 @@ internal class TerminalController(
     }
 
     /**
-     * Extends the selection from the anchor cell to the cell under [position]. Dragging onto the first or last row
-     * clear of the padding scrolls, and the anchor with it, past the edge of the viewport if it must.
+     * A drag that extends the selection to the finger from [first], or from [last] while the finger is before [first],
+     * so a long press keeps its whole word. Both are rows of the terminal's viewport and move with it.
      */
-    fun dragSelection(anchor: Cell, position: Offset, biasRows: Int = 0): Cell {
-        val column = columnAt(position.x)
-        // Not clamped to the grid, so a handle hanging below the finger still reaches the last row.
-        val target = floor((position.y - gridOrigin.y) / (glyphs?.cellHeight ?: 1)).toInt() - biasRows
-        val row = target.fastCoerceIn(0, max(rows - 1, 0))
-        var anchorRow = anchor.row
-        session?.withTerminal { terminal ->
-            val edge = when {
-                target <= rowAt(padding.top) -> -1
-                target >= rowAt(heightPx - padding.bottom - 1) -> 1
-                else -> 0
-            }
-            if (edge != 0) {
-                anchorRow -= scrollScrollback(terminal, edge)
-            }
-            selectionActive = terminal.select(anchor.column, anchorRow, column, row)
-        }
+    private class SelectionDrag(var first: Cell, var last: Cell, val biasRows: Int) {
+        var finger = Offset.Unspecified
+
+        /** The frame of the last auto-scroll step, or [NO_FRAME]. */
+        var lastFrameNanos = NO_FRAME
+    }
+
+    /**
+     * Starts a drag that extends the selection from [first] to the finger, or from [last] while the finger is before
+     * [first]. The cell the finger moves is [biasRows] rows above it.
+     */
+    fun startSelectionDrag(first: Cell, last: Cell = first, biasRows: Int = 0) {
+        selectionDrag = SelectionDrag(first, last, biasRows)
+    }
+
+    /**
+     * Moves the finger of the selection drag to [position]. While it is in the band along the top or bottom edge of
+     * the rows in sight, the view scrolls by itself each frame, faster the deeper in the band the finger is, until
+     * the finger leaves the band or [endSelectionDrag].
+     */
+    fun dragSelectionTo(position: Offset) {
+        val drag = selectionDrag ?: return
+        drag.finger = position
+        session?.withTerminal { selectToFinger(it, drag) }
         requestFrame()
-        return Cell(anchor.column, anchorRow)
+    }
+
+    /** Ends the selection drag; returns its anchor, [startSelectionDrag]'s `first`, in the viewport's rows now. */
+    fun endSelectionDrag(): Cell? {
+        val drag = selectionDrag ?: return null
+        selectionDrag = null
+        return drag.first
+    }
+
+    private fun selectToFinger(terminal: GhosttyTerminal, drag: SelectionDrag) {
+        val finger = selectionCellAt(terminal, drag.finger, drag.biasRows)
+        val first = drag.first
+        val beforeFirst = finger.row < first.row || (finger.row == first.row && finger.column < first.column)
+        val anchor = if (beforeFirst) drag.last else first
+        selectionActive = terminal.select(anchor.column, anchor.row, finger.column, finger.row)
+    }
+
+    /**
+     * How fast the selection drag scrolls by itself, in pixels per second toward the newest rows (negative: toward
+     * the oldest). It is 0 outside the bands along the top and bottom edges of the rows in sight, and grows with the
+     * depth of the finger in a band, up to its full speed at the edge and past it.
+     */
+    private fun selectionScrollSpeed(drag: SelectionDrag): Float {
+        val cellHeight = glyphs?.cellHeight?.toFloat() ?: return 0f
+        if (!drag.finger.isSpecified) return 0f
+        val y = drag.finger.y - drag.biasRows * cellHeight
+        val band = max(cellHeight, AUTO_SCROLL_BAND_DP * density)
+        val top = padding.top + band
+        val bottom = heightPx - padding.bottom - band
+        val depth = when {
+            y < top -> y - top
+            y > bottom -> y - bottom
+            else -> return 0f
+        }
+        val rowsPerSecond = AUTO_SCROLL_MIN_ROWS_PER_SECOND +
+                (AUTO_SCROLL_MAX_ROWS_PER_SECOND - AUTO_SCROLL_MIN_ROWS_PER_SECOND) * min(abs(depth) / band, 1f)
+        return sign(depth) * rowsPerSecond * cellHeight
+    }
+
+    /** Scrolls the selection drag as far as its speed goes since its last step, and extends the selection. */
+    private fun autoScrollSelection(frameTimeNanos: Long) {
+        val drag = selectionDrag ?: return
+        val speed = selectionScrollSpeed(drag)
+        if (speed == 0f) {
+            drag.lastFrameNanos = NO_FRAME
+            return
+        }
+        val last = drag.lastFrameNanos
+        drag.lastFrameNanos = frameTimeNanos
+        if (last == NO_FRAME) {
+            // Scrolling starts in the next frame, by the time since this one.
+            requestFrame()
+            return
+        }
+        val seconds = min((frameTimeNanos - last) / 1e9f, AUTO_SCROLL_MAX_STEP_SECONDS)
+        val scrolled = session?.withTerminal { terminal ->
+            val overscrollBefore = overscroll
+            val moved = scrollScrollback(terminal, speed * seconds)
+            drag.first = drag.first.copy(row = drag.first.row - moved)
+            drag.last = drag.last.copy(row = drag.last.row - moved)
+            selectToFinger(terminal, drag)
+            moved != 0 || overscroll != overscrollBefore
+        } ?: false
+        // At an end of the scrollback the steps stop until the finger moves again.
+        if (scrolled) requestFrame() else drag.lastFrameNanos = NO_FRAME
     }
 
     fun clearSelection() {
@@ -745,12 +859,13 @@ internal class TerminalController(
 
     private fun detectUrlAt(cell: Cell): String? {
         val columns = render.columns
-        if (cell.row !in 0 until render.rows || columns == 0) return null
+        val rows = render.readRows
+        if (cell.row !in rows || columns == 0) return null
         // A URL longer than a row goes on in the rows the terminal soft-wrapped it into.
         var first = cell.row
-        while (first > 0 && render.continuesRow(first)) first--
+        while (first > rows.first && render.continuesRow(first)) first--
         var last = cell.row
-        while (last + 1 < render.rows && render.continuesRow(last + 1)) last++
+        while (last < rows.last && render.continuesRow(last + 1)) last++
         val pressColumn = cell.column.fastCoerceIn(0, columns - 1)
         val builder = StringBuilder(columns * (last - first + 1))
         var pressIndex = 0
@@ -821,6 +936,7 @@ internal class TerminalController(
     fun scrollContent(deltaRows: Int, at: Cell) {
         if (deltaRows == 0) return
         val session = session ?: return
+        val cellHeight = glyphs?.cellHeight?.toFloat() ?: return
         session.withTerminal { terminal ->
             when {
                 terminal.isMouseTracking -> {
@@ -838,60 +954,63 @@ internal class TerminalController(
                     }
                 }
 
-                else -> scrollScrollback(terminal, deltaRows)
+                else -> scrollScrollback(terminal, deltaRows * cellHeight)
             }
         }
     }
 
-    private fun scrollViewport(deltaRows: Int) {
-        session?.withTerminal { scrollScrollback(it, deltaRows) }
+    /**
+     * Scrolls by [pixels] of finger movement, positive toward the newest rows. The scrollback follows by pixels; a
+     * program that takes scroll gestures gets whole rows ([scrollContent]). Returns the distance short of a row that
+     * went nowhere, for the next call to add to.
+     */
+    fun scrollBy(pixels: Float, at: Cell): Float {
+        val session = session ?: return 0f
+        val cellHeight = glyphs?.cellHeight?.toFloat() ?: return 0f
+        if (!scrollsProgram) {
+            session.withTerminal { scrollScrollback(it, pixels) }
+            return 0f
+        }
+        val rows = (pixels / cellHeight).toInt()
+        scrollContent(rows, at)
+        return pixels - rows * cellHeight
     }
+
+    private fun scrollViewport(deltaRows: Int) {
+        val cellHeight = glyphs?.cellHeight?.toFloat() ?: return
+        session?.withTerminal { scrollScrollback(it, deltaRows * cellHeight) }
+    }
+
+    /** Where the rows rest between the ends of the scrollback, lined up with the view. */
+    private val restingTop: Float
+        get() = if (paddingMode == GhosttyContentPaddingMode.INSET) padding.top else 0f
 
     /**
-     * Scrolls through the scrollback by [deltaRows], a row at a time: at either end of the scrollback the grid moves
-     * into the padding, and coming back it leaves the padding before the viewport moves. Returns how many rows the
-     * viewport itself moved.
+     * Moves the content [pixels] up through the scrollback (negative: down). The viewport moves by whole rows and the
+     * rows by the rest, so the content follows by pixels. At either end of the scrollback the rows move into the
+     * padding, and coming back they leave it before the viewport moves. Returns how many rows the viewport moved.
      */
-    private fun scrollScrollback(terminal: GhosttyTerminal, deltaRows: Int): Int {
-        val offsetBefore = terminal.scrollbar.offset
-        for (step in 0 until abs(deltaRows)) {
-            val moved = if (deltaRows > 0) scrollRowDown(terminal) else scrollRowUp(terminal)
-            if (!moved) break
+    private fun scrollScrollback(terminal: GhosttyTerminal, pixels: Float): Int {
+        val cellHeight = glyphs?.cellHeight?.toFloat() ?: return 0
+        val before = terminal.scrollbar
+        val target = overscroll - pixels
+        val rest = restingTop
+        when {
+            target < rest && !before.isAtBottom -> terminal.scroll(ceil((rest - target) / cellHeight).toInt())
+            target >= rest + cellHeight && before.offset > 0 ->
+                terminal.scroll(-floor((target - rest) / cellHeight).toInt())
         }
-        val scrollbar = terminal.scrollbar
-        followsBottom = scrollbar.isAtBottom && overscroll <= overscrollRange(scrollbar).start
+        val after = terminal.scrollbar
+        val moved = (after.offset - before.offset).toInt()
+        val range = overscrollRange(after)
+        val newOverscroll = (target + moved * cellHeight).coerceIn(range)
+        val changed = moved != 0 || newOverscroll != overscroll
+        gridTop += newOverscroll - moved * cellHeight - overscroll
+        overscroll = newOverscroll
+        followsBottom = after.isAtBottom && overscroll <= range.start
         state.onUserScrolled()
-        requestFrame()
-        return (scrollbar.offset - offsetBefore).toInt()
-    }
-
-    /** Moves the content a row up, toward the bottom of the scrollback; returns false at the end. */
-    private fun scrollRowDown(terminal: GhosttyTerminal): Boolean {
-        val cellHeight = glyphs?.cellHeight?.toFloat() ?: return false
-        val scrollbar = terminal.scrollbar
-        val range = overscrollRange(scrollbar)
-        val topPaddingEnd = max(0f, range.start)
-        when {
-            overscroll > topPaddingEnd -> overscroll = max(overscroll - cellHeight, topPaddingEnd)
-            !scrollbar.isAtBottom -> terminal.scroll(1)
-            overscroll > range.start -> overscroll = max(overscroll - cellHeight, range.start)
-            else -> return false
-        }
-        return true
-    }
-
-    /** Moves the content a row down, toward the top of the scrollback; returns false at the end. */
-    private fun scrollRowUp(terminal: GhosttyTerminal): Boolean {
-        val cellHeight = glyphs?.cellHeight?.toFloat() ?: return false
-        val scrollbar = terminal.scrollbar
-        val range = overscrollRange(scrollbar)
-        when {
-            overscroll < 0f -> overscroll = min(overscroll + cellHeight, 0f)
-            scrollbar.offset > 0 -> terminal.scroll(-1)
-            overscroll < range.endInclusive -> overscroll = min(overscroll + cellHeight, range.endInclusive)
-            else -> return false
-        }
-        return true
+        if (changed) requestFrame()
+        return moved
     }
 
     fun scrollToBottom() {
@@ -901,8 +1020,9 @@ internal class TerminalController(
     }
 
     /**
-     * Jumps the viewport to start at [row], without the row-by-row padding steps of [scrollScrollback]: the grid rests
-     * below the top padding at the top of the scrollback and above the bottom padding at the bottom.
+     * Jumps the viewport to start at [row], without the padding steps of [scrollScrollback]: the rows rest below the
+     * top padding at the top of the scrollback, above the bottom padding at the bottom, and lined up with the view in
+     * between.
      */
     fun scrollTo(row: Long) {
         val session = session ?: return
@@ -913,11 +1033,8 @@ internal class TerminalController(
             terminal.scroll((target - before.offset).toInt())
             val after = terminal.scrollbar
             val range = overscrollRange(after)
-            overscroll = when {
-                after.isAtBottom -> range.start
-                after.offset == 0L -> range.endInclusive
-                else -> 0f
-            }
+            // gridTop stays until the frame that reads the new viewport, so the old rows do not show at its offset.
+            overscroll = if (!after.isAtBottom && after.offset == 0L) range.endInclusive else range.start
             followsBottom = after.isAtBottom
         }
         state.onUserScrolled()
@@ -925,29 +1042,38 @@ internal class TerminalController(
     }
 
     /**
-     * How far [overscroll] may go: down into the top padding at the top of the scrollback, and at the bottom up until
-     * the last row with content clears the bottom padding, but no further than keeps the visible cursor below the top
-     * padding. When both ends are shown at once, the bottom wins. In [GhosttyContentPaddingMode.INSET] the grid stays
-     * below the top padding.
+     * How far [overscroll] may go. Between the ends of the scrollback the rows rest lined up with the view and move
+     * down by up to a row, as the scrollback moves by pixels. At the top of the scrollback they move down into the top
+     * padding. At the bottom they move up until the last row with content clears the bottom padding, but no further
+     * than keeps the visible cursor below the top padding; when both ends are shown at once, the bottom wins. In
+     * [GhosttyContentPaddingMode.INSET] the rows rest below the top padding and keep clear of the padding at both ends.
      */
     private fun overscrollRange(scrollbar: GhosttyScrollbar): ClosedFloatingPointRange<Float> {
-        if (paddingMode == GhosttyContentPaddingMode.INSET) return padding.top..padding.top
-        val cellHeight = glyphs?.cellHeight ?: return 0f..0f
-        val top = if (scrollbar.offset == 0L) padding.top else 0f
+        val atTop = scrollbar.offset == 0L
+        val cellHeight = glyphs?.cellHeight
+        if (paddingMode == GhosttyContentPaddingMode.INSET) {
+            return padding.top..(if (atTop || cellHeight == null) padding.top else padding.top + cellHeight)
+        }
+        if (cellHeight == null) return 0f..0f
+        val restingTop = if (atTop) padding.top else 0f
         val bottom = if (scrollbar.isAtBottom) {
             val contentClear = heightPx - padding.bottom - (lastContentRow + 1) * cellHeight
             val cursorInSight = if (lastCursorRow >= 0) padding.top - lastCursorRow * cellHeight else contentClear
-            min(top, max(contentClear, cursorInSight))
+            min(restingTop, max(contentClear, cursorInSight))
         } else {
             0f
         }
-        return bottom..top
+        return bottom..(if (atTop) padding.top else cellHeight.toFloat())
     }
 
-    /** Keeps [overscroll] in its range after the content, the size or the padding changed. */
+    /**
+     * Keeps [overscroll] in its range after the content, the size or the padding changed. Padding that shrinks can
+     * bring the newest rows back in sight, and then the grid follows the bottom again.
+     */
     private fun settleOverscroll(scrollbar: GhosttyScrollbar) {
         val range = overscrollRange(scrollbar)
         overscroll = if (followsBottom && scrollbar.isAtBottom) range.start else overscroll.coerceIn(range)
+        if (!followsBottom && scrollbar.isAtBottom && overscroll <= range.start) followsBottom = true
     }
 
     /** The last row of [render] with text, a background, or the visible cursor; -1 when there is none. */
@@ -967,27 +1093,45 @@ internal class TerminalController(
 
     /** The column under [x] in view coordinates. */
     fun columnAt(x: Float): Int =
-        floor((x - gridOrigin.x) / (glyphs?.cellWidth ?: 1f)).toInt().fastCoerceIn(0, max(columns - 1, 0))
+        floor((x - gridLeft) / (glyphs?.cellWidth ?: 1f)).toInt().fastCoerceIn(0, max(columns - 1, 0))
 
-    /** The row under [y] in view coordinates. */
-    fun rowAt(y: Float): Int =
-        floor((y - gridOrigin.y) / (glyphs?.cellHeight ?: 1)).toInt().fastCoerceIn(0, max(rows - 1, 0))
+    /** The row of the terminal's viewport under [y] in view coordinates, which may lie outside the viewport. */
+    private fun rowUnder(y: Float): Int = floor((y - overscroll) / (glyphs?.cellHeight ?: 1)).toInt()
 
-    fun cellAt(position: Offset): Cell = Cell(columnAt(position.x), rowAt(position.y))
+    /** The cell under [position] in view coordinates, kept in the viewport, as the program takes it. */
+    fun cellAt(position: Offset): Cell =
+        Cell(columnAt(position.x), rowUnder(position.y).fastCoerceIn(0, max(rows - 1, 0)))
+
+    /**
+     * The cell under [position] for selections and links. Besides the viewport it can be on the row above or below,
+     * which show in part while the scrollback moves by pixels, when that row exists.
+     */
+    fun selectionCellAt(position: Offset): Cell =
+        session?.withTerminal { selectionCellAt(it, position, 0) } ?: cellAt(position)
+
+    /** Like [selectionCellAt], for the cell [biasRows] rows above [position]. */
+    private fun selectionCellAt(terminal: GhosttyTerminal, position: Offset, biasRows: Int): Cell {
+        val scrollbar = terminal.scrollbar
+        val first = if (scrollbar.offset > 0) -1 else 0
+        val last = if (scrollbar.isAtBottom) rows - 1 else rows
+        return Cell(columnAt(position.x), (rowUnder(position.y) - biasRows).fastCoerceIn(first, max(first, last)))
+    }
 
     val gridWidth: Float
         get() = ceil(columns * (glyphs?.cellWidth ?: 0f))
 
     /**
-     * Shows the pinch in progress: [steps] sp away from the current font size, drawn by scaling around [pivot].
-     * The font size itself changes once, in [endPinch].
+     * Shows the pinch in progress: the drawing scaled by [scale] around [pivot], as far as
+     * [GhosttyTerminalState.fontSizeRangeSp] allows. The font size itself changes once, in [endPinch], to the whole sp
+     * size nearest the scaled one.
      */
-    fun pinchTo(steps: Int, pivot: Offset) {
-        val current = state.fontSize
-        val target = state.fontSizeAfter(steps)
-        pinchFontSize = target
+    fun pinchTo(scale: Float, pivot: Offset) {
+        val range = state.fontSizeRangeSp
+        val current = state.fontSize.value
+        val scaled = (current * scale).coerceIn(range)
+        pinchFontSize = scaled.roundToInt().toFloat().coerceIn(range).sp
         pinchPivot = pivot
-        pinchScale = target.value / current.value
+        pinchScale = scaled / current
     }
 
     fun endPinch() {
@@ -1019,6 +1163,16 @@ internal class TerminalController(
         const val MAX_COPY_BYTES = 256 * 1024
 
         val OPENABLE_LINK_SCHEMES = setOf("http", "https", "mailto")
+
+        const val NO_FRAME = Long.MIN_VALUE
+
+        /** The least height of the bands that scroll a selection drag, in dp; at least a row. */
+        const val AUTO_SCROLL_BAND_DP = 32f
+        const val AUTO_SCROLL_MIN_ROWS_PER_SECOND = 4f
+        const val AUTO_SCROLL_MAX_ROWS_PER_SECOND = 40f
+
+        /** The longest time one auto-scroll step covers, so a late frame does not jump far. */
+        const val AUTO_SCROLL_MAX_STEP_SECONDS = 0.1f
     }
 }
 

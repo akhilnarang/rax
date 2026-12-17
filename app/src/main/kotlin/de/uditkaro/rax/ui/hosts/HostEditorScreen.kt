@@ -1,5 +1,6 @@
 package de.uditkaro.rax.ui.hosts
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,9 +10,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -47,6 +46,7 @@ import de.uditkaro.rax.theme.Rax
 import de.uditkaro.rax.theme.RaxType
 import de.uditkaro.rax.ui.components.ActionRow
 import de.uditkaro.rax.ui.components.CheckRow
+import de.uditkaro.rax.ui.components.ConfirmDialog
 import de.uditkaro.rax.ui.components.Footnote
 import de.uditkaro.rax.ui.components.Group
 import de.uditkaro.rax.ui.components.GroupScope
@@ -102,10 +102,11 @@ fun HostEditorScreen(
     var checkSecrets by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
-    // A problem with the address shows once the user leaves the field or asks to save, not while
-    // they type it.
-    var checkAddress by rememberSaveable { mutableStateOf(host != null) }
-    var checkJump by rememberSaveable { mutableStateOf(savedJump != null) }
+    var confirmDiscard by remember { mutableStateOf(false) }
+    // The address as it was when the user last left its field or asked to save. The line under the
+    // field is about this address, so it shows once the user leaves the field, and it does not
+    // change or move the rows below while they type.
+    var leftAddress by rememberSaveable { mutableStateOf(address) }
     val newId = rememberSaveable { UUID.randomUUID().toString() }
     val scope = rememberCoroutineScope()
     // The screen still takes taps while it slides away, and a second save or close must not run.
@@ -122,6 +123,7 @@ fun HostEditorScreen(
         val target = RexEndpoint.parseSshTarget(text) ?: return false
         computer.fill(target)
         address = ""
+        leftAddress = ""
         useSsh = true
         return true
     }
@@ -149,14 +151,21 @@ fun HostEditorScreen(
         address.isNotBlank() && check is HostCheck.Ok
     }
     val save: () -> Unit = save@{
-        checkAddress = true
-        checkJump = true
         checkSecrets = true
         // An ssh:// address typed as a Rex address gets its fields and sign-in choices first.
-        if (!useSsh && takeSshAddress(address.trim())) return@save
+        if (!useSsh && takeSshAddress(address.trim())) {
+            computer.leaveAll()
+            return@save
+        }
         // So does user@host or host:port still in a computer field, as when Save is tapped while typing.
-        if (useSsh && (computer.split(computer.host) or (useJump && jumpHost.split(jumpHost.host)))) return@save
-        if (!canSave) return@save
+        val split = useSsh && (computer.split(computer.host) or (useJump && jumpHost.split(jumpHost.host)))
+        if (useSsh) {
+            computer.leaveAll()
+            if (useJump) jumpHost.leaveAll()
+        } else {
+            leftAddress = address
+        }
+        if (split || !canSave) return@save
         scope.launch {
             // The check of a key with a passphrase can still be running for what was typed last.
             if (useSsh && signIn == SshSignIn.OwnKey && !secrets.recheck()) return@launch
@@ -185,7 +194,25 @@ fun HostEditorScreen(
             finish { onSave(saved, secrets.typed(), jumpSecrets.typed()) }
         }
     }
-    val close = { finish(onClose) }
+    // Whether anything differs from what the editor opened with, so closing would lose it.
+    val changed = name != host?.name.orEmpty() ||
+        useSsh != (savedTarget != null) ||
+        address != host?.address?.takeIf { savedTarget == null }.orEmpty() ||
+        !computer.holds(savedTarget) ||
+        useJump != (savedJump != null) ||
+        !jumpHost.holds(savedJump) ||
+        tailnet != (host?.tailnet ?: false) ||
+        signIn != (host?.sshSignIn ?: SshSignIn.PhoneKey) ||
+        jumpSignIn != host?.sshJumpSignIn ||
+        !secrets.empty || !jumpSecrets.empty
+    val close: () -> Unit = {
+        if (changed) {
+            confirmDiscard = true
+        } else {
+            finish(onClose)
+        }
+    }
+    BackHandler(enabled = changed && !done) { confirmDiscard = true }
 
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { if (host == null) focus.requestFocus() }
@@ -231,7 +258,7 @@ fun HostEditorScreen(
                         )
                     }
                     if (useSsh) {
-                        sshFieldRows(computer, mono, Modifier.focusRequester(focus)) { if (computer.host.isNotBlank()) checkAddress = true }
+                        sshFieldRows(computer, mono, Modifier.focusRequester(focus))
                     } else {
                         row {
                             Field(
@@ -249,23 +276,20 @@ fun HostEditorScreen(
                                     imeAction = ImeAction.Done,
                                 ),
                                 onDone = save,
-                                modifier = Modifier
-                                    .focusRequester(focus)
-                                    .onFocusChanged {
-                                        if (!it.isFocused && address.isNotBlank()) {
-                                            if (!takeSshAddress(address.trim())) checkAddress = true
-                                        }
-                                    },
+                                onLeave = { if (!takeSshAddress(address.trim())) leftAddress = address },
+                                modifier = Modifier.focusRequester(focus),
                             )
                         }
                     }
                 }
                 if (useSsh) {
-                    if (computerProblem != null && checkAddress) Footnote(stringResource(computerProblem))
+                    computer.shownProblem(tailnet)?.let { Footnote(stringResource(it)) }
                 } else {
-                    when (check) {
-                        is HostCheck.Ok -> if (address.isNotBlank()) Footnote(check.summary)
-                        is HostCheck.Invalid -> if (checkAddress) Footnote(check.reason)
+                    // Until the user sets Through Tailscale, it follows the address as they type it.
+                    val leftTailnet = if (tailnetTouched) tailnet else looksLikeTailnet(leftAddress)
+                    when (val shown = describe(leftAddress.trim(), leftTailnet)) {
+                        is HostCheck.Ok -> if (shown.summary.isNotEmpty()) Footnote(shown.summary)
+                        is HostCheck.Invalid -> Footnote(shown.reason)
                     }
                 }
             }
@@ -309,8 +333,8 @@ fun HostEditorScreen(
         if (useSsh && useJump) {
             item(key = "jump") {
                 Column(Modifier.padding(top = 16.dp)) {
-                    Group { sshFieldRows(jumpHost, mono) { if (jumpHost.host.isNotBlank()) checkJump = true } }
-                    if (jumpProblem != null && checkJump) Footnote(stringResource(jumpProblem))
+                    Group { sshFieldRows(jumpHost, mono) }
+                    jumpHost.shownProblem(tailnet)?.let { Footnote(stringResource(it)) }
                 }
             }
             ssh.changedJumpHostKey?.let { changed ->
@@ -363,13 +387,15 @@ fun HostEditorScreen(
         QrScanner(
             accept = { text ->
                 val scanned = pairingAddress(text) ?: return@QrScanner false
-                if (!takeSshAddress(scanned)) {
+                if (takeSshAddress(scanned)) {
+                    computer.leaveAll()
+                } else {
                     address = scanned
+                    leftAddress = scanned
                     tailnet = looksLikeTailnet(scanned)
                     tailnetTouched = false
                     if (name.isBlank()) name = rexDeviceName(defaultName(scanned))
                 }
-                checkAddress = true
                 scanning = false
                 true
             },
@@ -379,19 +405,23 @@ fun HostEditorScreen(
     }
 
     if (confirmDelete && host != null) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text(stringResource(R.string.host_delete_title, host.name)) },
-            text = { Text(stringResource(R.string.host_delete_body)) },
-            confirmButton = {
-                TextButton(onClick = { confirmDelete = false; finish { onDelete(host) } }) {
-                    Text(stringResource(R.string.host_delete), color = Rax.colors.danger)
-                }
-            },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text(stringResource(R.string.cancel)) } },
-            containerColor = Rax.colors.sheet,
-            titleContentColor = Rax.colors.text,
-            textContentColor = Rax.colors.textSecondary,
+        ConfirmDialog(
+            title = stringResource(R.string.host_delete_title, host.name),
+            body = stringResource(R.string.host_delete_body),
+            action = stringResource(R.string.host_delete),
+            onConfirm = { finish { onDelete(host) } },
+            onDismiss = { confirmDelete = false },
+        )
+    }
+
+    if (confirmDiscard) {
+        ConfirmDialog(
+            title = stringResource(R.string.host_discard_title),
+            body = null,
+            action = stringResource(R.string.host_discard),
+            onConfirm = { finish(onClose) },
+            onDismiss = { confirmDiscard = false },
+            dismiss = stringResource(R.string.host_keep_editing),
         )
     }
 }
@@ -408,16 +438,44 @@ private val SIGN_IN_CHOICES: List<Pair<SshSignIn?, Int>> = listOf(
  */
 @Stable
 class SshFields(target: RexEndpoint.SshTarget?) {
+    enum class Part { Host, Port, User }
+
     var host by mutableStateOf(target?.host.orEmpty())
-    var port by mutableStateOf(target?.port?.takeIf { it != RexEndpoint.SSH_PORT }?.toString().orEmpty())
+    var port by mutableStateOf(portText(target))
     var user by mutableStateOf(target?.user.orEmpty())
     var socket by mutableStateOf(target?.socket)
 
+    // The fields that the user has left, and what the fields held when the user last left one or
+    // asked to save. The problem under the fields comes from these, so it shows once the user leaves
+    // the field it is about, and it does not change or move the rows below while they type.
+    private var left by mutableStateOf(if (target != null) Part.entries.toSet() else emptySet())
+    private var seen by mutableStateOf(listOf(host, port, user))
+
     fun fill(target: RexEndpoint.SshTarget) {
         host = target.host
-        port = target.port.takeIf { it != RexEndpoint.SSH_PORT }?.toString().orEmpty()
+        port = portText(target)
         user = target.user
         socket = target.socket
+    }
+
+    /** Whether the fields hold [target] as they did when made from it. */
+    fun holds(target: RexEndpoint.SshTarget?): Boolean =
+        host == target?.host.orEmpty() && port == portText(target) && user == target?.user.orEmpty()
+
+    /** Called when the user leaves [part]. A field they leave empty counts only once they filled it before. */
+    fun leave(part: Part) {
+        val text = when (part) {
+            Part.Host -> host
+            Part.Port -> port
+            Part.User -> user
+        }
+        if (text.isNotBlank()) left = left + part
+        seen = listOf(host, port, user)
+    }
+
+    fun leaveAll() {
+        left = Part.entries.toSet()
+        seen = listOf(host, port, user)
     }
 
     /**
@@ -437,43 +495,59 @@ class SshFields(target: RexEndpoint.SshTarget?) {
         return true
     }
 
-    /** The port as typed, or 22 when the field is empty, or null when it is not a port. */
-    private val portNumber: Int? get() = if (port.isBlank()) RexEndpoint.SSH_PORT else port.trim().toIntOrNull()?.takeIf { it in 1..65535 }
-
     /** Why these fields do not make an SSH address, or null when they do. */
-    fun problem(tailnet: Boolean): Int? = when {
+    fun problem(tailnet: Boolean): Int? = problemOf(host, port, user, tailnet)?.second
+
+    /** The problem to show under the fields, or null. */
+    fun shownProblem(tailnet: Boolean): Int? {
+        val (seenHost, seenPort, seenUser) = seen
+        val (part, problem) = problemOf(seenHost, seenPort, seenUser, tailnet) ?: return null
+        return problem.takeIf { part in left }
+    }
+
+    /** Why [host], [port] and [user] do not make an SSH address, with the field it is about, or null when they do. */
+    private fun problemOf(host: String, port: String, user: String, tailnet: Boolean): Pair<Part, Int>? = when {
         // One colon is a port typed into the computer field; an IPv6 address has more.
-        host.isBlank() || host.count { it == ':' } == 1 -> R.string.host_invalid_ssh_computer
-        portNumber == null -> R.string.host_invalid_ssh_port
-        user.isBlank() -> R.string.host_invalid_ssh_user_missing
-        RexEndpoint.parse(target().uri, tailnet) !is RexEndpoint.Companion.Parsed.Ok -> R.string.host_invalid_address
+        host.isBlank() || host.count { it == ':' } == 1 -> Part.Host to R.string.host_invalid_ssh_computer
+        portNumber(port) == null -> Part.Port to R.string.host_invalid_ssh_port
+        user.isBlank() -> Part.User to R.string.host_invalid_ssh_user_missing
+        RexEndpoint.parse(target(host, port, user).uri, tailnet) !is RexEndpoint.Companion.Parsed.Ok ->
+            Part.Host to R.string.host_invalid_address
         else -> null
     }
 
-    fun target() = RexEndpoint.SshTarget(user.trim(), host.trim().removePrefix("[").removeSuffix("]"), portNumber ?: RexEndpoint.SSH_PORT, socket)
+    fun target() = target(host, port, user)
+
+    private fun target(host: String, port: String, user: String) =
+        RexEndpoint.SshTarget(user.trim(), host.trim().removePrefix("[").removeSuffix("]"), portNumber(port) ?: RexEndpoint.SSH_PORT, socket)
 
     companion object {
         val Saver = listSaver<SshFields, String?>(
-            save = { listOf(it.host, it.port, it.user, it.socket) },
+            save = { listOf(it.host, it.port, it.user, it.socket) + it.seen + it.left.joinToString(",") },
             restore = { v ->
                 SshFields(null).apply {
                     host = v[0].orEmpty()
                     port = v[1].orEmpty()
                     user = v[2].orEmpty()
                     socket = v[3]
+                    seen = v.subList(4, 7).map { it.orEmpty() }
+                    left = v[7].orEmpty().split(',').filter { it.isNotEmpty() }.map { Part.valueOf(it) }.toSet()
                 }
             },
         )
     }
 }
 
-/** The rows for the computer, port and user of [fields]. [onLeave] runs when the computer field loses focus. */
-private fun GroupScope.sshFieldRows(
-    fields: SshFields,
-    mono: FontFamily,
-    hostModifier: Modifier = Modifier,
-    onLeave: () -> Unit,
-) {
+/** The port field's text for [target]: empty for SSH's usual port. */
+private fun portText(target: RexEndpoint.SshTarget?): String =
+    target?.port?.takeIf { it != RexEndpoint.SSH_PORT }?.toString().orEmpty()
+
+/** The port as typed, or 22 when the field is empty, or null when it is not a port. */
+private fun portNumber(port: String): Int? =
+    if (port.isBlank()) RexEndpoint.SSH_PORT else port.trim().toIntOrNull()?.takeIf { it in 1..65535 }
+
+/** The rows for the computer, port and user of [fields]. */
+private fun GroupScope.sshFieldRows(fields: SshFields, mono: FontFamily, hostModifier: Modifier = Modifier) {
     row {
         Field(
             label = stringResource(R.string.host_ssh_computer),
@@ -485,12 +559,11 @@ private fun GroupScope.sshFieldRows(
             placeholder = stringResource(R.string.host_ssh_computer_placeholder),
             style = RaxType.body.copy(fontFamily = mono),
             keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Next),
-            modifier = hostModifier.onFocusChanged {
-                if (!it.isFocused) {
-                    fields.split(fields.host)
-                    onLeave()
-                }
+            onLeave = {
+                fields.split(fields.host)
+                fields.leave(SshFields.Part.Host)
             },
+            modifier = hostModifier,
         )
     }
     row {
@@ -501,6 +574,7 @@ private fun GroupScope.sshFieldRows(
             placeholder = RexEndpoint.SSH_PORT.toString(),
             style = RaxType.body.copy(fontFamily = mono),
             keyboard = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+            onLeave = { fields.leave(SshFields.Part.Port) },
         )
     }
     row {
@@ -511,6 +585,7 @@ private fun GroupScope.sshFieldRows(
             placeholder = stringResource(R.string.host_ssh_user_placeholder),
             style = RaxType.body.copy(fontFamily = mono),
             keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Next),
+            onLeave = { fields.leave(SshFields.Part.User) },
         )
     }
 }
@@ -525,6 +600,8 @@ private class SecretEntry {
 
     // The key and passphrase that keyCheck is for.
     private var checked by mutableStateOf("" to "")
+
+    val empty: Boolean get() = privateKey.isEmpty() && passphrase.isEmpty() && password.isEmpty()
 
     @Composable
     fun CheckKey() {
@@ -695,6 +772,8 @@ private fun Field(
     keyboard: KeyboardOptions,
     modifier: Modifier = Modifier,
     onDone: () -> Unit = {},
+    /** Runs when the user leaves the field after being in it. */
+    onLeave: () -> Unit = {},
     singleLine: Boolean = true,
     maxLines: Int = if (singleLine) 1 else 8,
     hidden: Boolean = false,
@@ -702,11 +781,15 @@ private fun Field(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val c = Rax.colors
+    var focused by remember { mutableStateOf(false) }
     // The label and the padding are part of the field, so a tap anywhere on the row focuses it.
     BasicTextField(
         value = value,
         onValueChange = onValue,
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().onFocusChanged {
+            if (focused && !it.isFocused) onLeave()
+            focused = it.isFocused
+        },
         textStyle = style.copy(color = c.text),
         singleLine = singleLine,
         maxLines = maxLines,

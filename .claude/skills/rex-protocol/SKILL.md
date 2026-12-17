@@ -57,18 +57,30 @@ says Rex is newer. Before raising Rax's revision, read the schema diff (see "Whe
   connection attached the session, or failed to for good.
 - After a reconnect, every pane's facts are read again, also when the view did not change, because
   events from the time without a connection are lost.
-- Alerts: `Alert.Waiting` fires when a pane's program status gains a `blocked` record, on the
-  transition only. `Alert.Notification` comes from `desktop_notification` (OSC 9 and similar).
+- Alerts: `Alert.Waiting` fires once each time a program starts to wait. A `blocked` program
+  status record is the wait Rax already knew of when its ID and `updated_at` match what Rax kept,
+  or when Rax saw it wait just before a new report on a connection that had read the pane's
+  status. Any other `blocked` record started to wait. `RexHost` keeps the waits it knows of in a
+  `WaitMemory`, which the app saves per host (`WaitStore`), so a restart of the app does not alert
+  again, and the read after a reconnect alerts for a wait that began while the connection was
+  down. Rex sets `updated_at` on every report, so a program that reports the same wait again while
+  Rax has no connection alerts again. `Alert.Notification` comes from `desktop_notification`
+  (OSC 9 and similar).
 
 ## Reconnect and resume
 
-- The control connection retries with backoff, from 500 ms up to 30 s with jitter. It does not
-  retry after `Incompatible` or HTTP 403.
+- The control connection retries with backoff, from 500 ms up to 30 s with jitter, and up to
+  5 minutes while Rax runs only in the background (`Cadence`).
+- After `Incompatible`, HTTP 403, or an SSH problem that waits for the user (see SSH below), the
+  client tries again only when the user asks: Retry, Sign in, saving the host, or pull to refresh
+  (`start(byUser = true)`). The app coming to the foreground and a network change leave it alone,
+  because for SSH each attempt would be one more refused sign-in on the computer. A client that
+  was suspended keeps waiting for the user when it starts again.
 - `retryNow()` tries again at once and starts the count again: the attempt number, the backoff
   and `failingMs`, the time the client has been without a connection. `Connections` calls it when
-  the app comes to the foreground, when the default network changes, and on Retry. It does
-  nothing while connected, and a connection clears an earlier wake, so a later drop still waits
-  its backoff.
+  the app comes to the foreground, when the default network changes, and on Retry. On a
+  connection that is up it runs `check()` (below). A connection clears an earlier wake, so a
+  later drop still waits its backoff.
 - A connection counts as working once `RexHost`'s bootstrap succeeds (`markWorking`). Only a drop
   after that starts the count again, so a connection that fails during setup each time shows as
   failing.
@@ -85,14 +97,22 @@ says Rex is newer. Before raising Rax's revision, read the schema diff (see "Whe
 - `stop()` closes with 1000, which ends the client on the server at once. `suspendConnection()`
   drops the socket without a close frame, so the server keeps the client and the next connect
   resumes it. Rax suspends 30 s after it goes to the background, unless background alerts are on.
-- Pull to refresh on Home calls `RexHost.refresh()`. A connection that is down tries again at
-  once. One that is up must answer `server.whoami` within 5 seconds, or it is dropped without a
-  close frame and opened again, so it resumes. A network that went away without a word leaves a
-  connection that looks open until the pings notice, which takes minutes.
+- `RexClient.check()`: a connection that is up must answer `server.whoami`, or send any other
+  message, within 5 seconds, or it is dropped without a close frame and opened again at once, so
+  it resumes. A network that went away without a word leaves a connection that looks open. Rax
+  checks when the app comes to the foreground, when the network changes, on Retry, and on pull to
+  refresh (`RexHost.refresh()`, which tries again at once when the connection is down). A check
+  that is under way is joined, so checks do not pile up.
+- The control connection also checks by itself each time it has heard nothing for 25 s, or 120 s
+  while Rax runs only in the background, so OkHttp sends no pings on it: OkHttp's ping interval
+  cannot change on an open connection. Data connections exist only in the foreground and keep
+  OkHttp's pings every 25 s.
 
 ## The data stream
 
-1. Wait for the control connection, call `data.connect`, and open `/api/data`.
+1. Wait until the control connection has attached the pane's session, because Rex refuses
+   `data.connect` before that. Call `data.connect`, and open `/api/data`. A RESUME waits only for
+   the control connection.
 2. Send HELLO: `0x01` and the 16-byte ticket.
 3. Read WELCOME (`0x81`, reconnect token, resume window, 64-bit nonce) or REJECT (`0x82`, reason).
 4. Then come stream bytes: a GHOSTSNP snapshot of the screen, then program output.
@@ -197,9 +217,14 @@ forwarded channel to that socket per WebSocket, or `rex __internal dial-stdio` w
 refused. Decisions on top:
 
 - One SSH connection per host (`SshLink` in `:app`), shared by the control connection and every
-  pane's stream. The Go side closes it 10 s after its last stream and after 3 missed keepalives, and
-  the next stream signs in again. A stream that does not open within 10 s ends the connection,
-  because a connection that went away without a word looks open until the keepalives notice.
+  pane's stream. The Go side sends a keepalive every 15 s, or every 60 s while Rax runs only in the
+  background (`SetSSHKeepalive`, which also applies to open connections). It closes the connection
+  after 3 missed keepalives and 10 s after its last stream, and the next stream signs in again. A
+  stream that does not open within 10 s ends the connection, because a connection that went away
+  without a word looks open until the keepalives notice.
+- Kotlin looks up the computer's addresses, and Go dials them 250 ms apart, or the next one at once
+  when one fails. The first that connects is used, and the others are cancelled or closed. When all
+  fail, the error says refused if any address refused, and otherwise it is the last address's error.
 - `RexEndpoint.ssh` is set and the HTTP URL is a placeholder. The host's `OkHttpClient` comes from
   `sshClientBuilder` in `:tailnet`: SSH sockets, a fixed loopback DNS, no proxy and
   `retryOnConnectionFailure(false)`, so a refused sign-in is not tried again at once.
@@ -209,8 +234,9 @@ refused. Decisions on top:
   not allow (it lists what it allows), a second step such as a one-time code, a jump host that
   cannot reach the computer or forbids forwarding, and Rex's own message when it did not start.
   Network reasons (`SshFailure.Reason.network`) are retried with backoff and wait 3 s before they
-  show, like `Unreachable`. The others wait for Retry, the app coming to the foreground or a network
-  change. The handshake timeout is 30 s, since signing in and starting Rex come first.
+  show, like `Unreachable`. A Rex that did not start and an unknown SSH error are retried with
+  backoff too. The others wait for the user: Retry, Sign in, saving the host, or pull to refresh.
+  The handshake timeout is 30 s, since signing in and starting Rex come first.
 - The host key is accepted the first time and saved in `SshStore`. A different key blocks the host
   until the user trusts it in the host editor, which shows its SHA-256 fingerprint. Changing the
   computer or port in the editor forgets the saved key.

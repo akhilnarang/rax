@@ -237,7 +237,7 @@ class GhosttyVtBridgeTest {
 
     /** Byte offset of the [row]th row record, skipping the header and earlier rows with their text. */
     private fun rowOffset(buffer: ByteBuffer, cols: Int, row: Int): Int {
-        var offset = 15 * 4
+        var offset = 17 * 4
         repeat(row) {
             val textBytes = buffer.getInt(offset + 12) * 2
             offset += (20 + cols * 16 + textBytes + 3) / 4 * 4

@@ -6,6 +6,11 @@
 //! `RowHeader`, `cols` `Cell` records, `RowHeader.text_units` UTF-16 code
 //! units of cell text, and padding to a 4-byte boundary. Only dirty rows
 //! are written unless `Header.dirty` is full.
+//!
+//! Besides the viewport, the render state reads up to `overscan_rows` rows
+//! above and below it (Ghostty's overscan), so the renderer can draw the
+//! grid part of a row away from its resting place while it scrolls. Their
+//! rows have the indexes -1 and `rows`.
 const std = @import("std");
 const builtin = @import("builtin");
 const vt = @import("ghostty-vt");
@@ -16,11 +21,15 @@ comptime {
     std.debug.assert(builtin.cpu.arch.endian() == .little);
 }
 
-pub const version: i32 = 3;
+pub const version: i32 = 4;
 
 /// Returned instead of a row count when the snapshot could not be taken.
 pub const failed: i32 = -1;
 pub const kitty_placements_dirty_bit: i32 = 1 << 8;
+
+/// The rows read above and below the viewport, when they exist; mirrored by
+/// `GhosttyRenderState.OVERSCAN_ROWS`.
+pub const overscan_rows = 1;
 
 pub const Header = extern struct {
     version: i32 = version,
@@ -38,6 +47,9 @@ pub const Header = extern struct {
     cursor_color: i32,
     truncated: i32 = 0,
     password_input: i32,
+    /// How many rows above and below the viewport the snapshot has.
+    rows_above: i32,
+    rows_below: i32,
 };
 
 pub const RowHeader = extern struct {
@@ -61,7 +73,7 @@ pub const Cell = extern struct {
 };
 
 comptime {
-    std.debug.assert(@sizeOf(Header) == 60);
+    std.debug.assert(@sizeOf(Header) == 68);
     std.debug.assert(@sizeOf(RowHeader) == 20);
     std.debug.assert(@sizeOf(Cell) == 16);
 }
@@ -93,8 +105,11 @@ const kitty_placeholder: u21 = 0x10EEEE;
 pub fn write(session: *Session, buf: []u8) i32 {
     if (buf.len < @sizeOf(Header)) return failed;
     const state = &session.render;
+    // The same request each time, so the rows keep their place in row_data.
+    state.overscan_request = .{ .above = overscan_rows, .below = overscan_rows };
     state.update(session.alloc, &session.terminal) catch return failed;
 
+    const cursor = cursorCell(session);
     var header: Header = .{
         .dirty = @intFromEnum(state.dirty) | if (session.terminal.screens.active.kitty_images.dirty)
             kitty_placements_dirty_bit
@@ -104,29 +119,33 @@ pub fn write(session: *Session, buf: []u8) i32 {
         .rows = state.rows,
         .background = Session.argb(state.colors.background),
         .foreground = Session.argb(state.colors.foreground),
-        .cursor_x = if (state.cursor.viewport) |vp| vp.x else -1,
-        .cursor_y = if (state.cursor.viewport) |vp| vp.y else -1,
+        .cursor_x = cursor.x,
+        .cursor_y = cursor.y,
         .cursor_style = @intFromEnum(state.cursor.visual_style),
         .cursor_visible = @intFromBool(state.cursor.visible),
         .cursor_blinking = @intFromBool(state.cursor.blinking),
         .cursor_color = if (state.colors.cursor) |c| Session.argb(c) else 0,
         .password_input = @intFromBool(state.cursor.password_input),
+        .rows_above = state.overscan.above,
+        .rows_below = state.overscan.below,
     };
     defer @memcpy(buf[0..@sizeOf(Header)], std.mem.asBytes(&header));
     session.terminal.screens.active.kitty_images.dirty = false;
     if (state.dirty == .false) return 0;
 
     var writer: RowWriter = .{ .buf = buf, .offset = @sizeOf(Header), .cols = state.cols };
+    // Entries of row_data outside this range hold no row from the last update.
+    const range = state.rowDataRange();
     const rows = state.row_data.slice();
     for (
-        rows.items(.dirty),
-        rows.items(.raw),
-        rows.items(.selection),
-        rows.items(.cells),
-        0..,
-    ) |dirty, raw, selection, cells, y| {
+        rows.items(.dirty)[range.start..range.end],
+        rows.items(.raw)[range.start..range.end],
+        rows.items(.selection)[range.start..range.end],
+        rows.items(.cells)[range.start..range.end],
+        range.start..,
+    ) |dirty, raw, selection, cells, i| {
         if (state.dirty != .full and !dirty) continue;
-        writer.row(@intCast(y), raw, selection, cells.slice(), &state.colors.palette) catch {
+        writer.row(@intCast(state.viewportY(i)), raw, selection, cells.slice(), &state.colors.palette) catch {
             header.truncated = 1;
             break;
         };
@@ -137,6 +156,23 @@ pub fn write(session: *Session, buf: []u8) i32 {
     // buffer redraws every row it missed.
     if (header.truncated == 0) state.clean();
     return header.row_count;
+}
+
+/// The cursor's cell in the viewport, or on the row read below it, where
+/// the render state does not report it; -1, -1 when it is in neither. The
+/// cursor is in the active area, which the viewport never goes below, so it
+/// is never on the row above.
+fn cursorCell(session: *Session) struct { x: i32, y: i32 } {
+    const state = &session.render;
+    if (state.cursor.viewport) |vp| return .{ .x = vp.x, .y = vp.y };
+    if (state.overscan.below > 0) {
+        const pin = state.row_data.items(.pin)[state.viewportStart() + state.rows];
+        const cursor = session.terminal.screens.active.cursor.page_pin;
+        if (pin.node == cursor.node and pin.y == cursor.y) {
+            return .{ .x = state.cursor.active.x, .y = state.rows };
+        }
+    }
+    return .{ .x = -1, .y = -1 };
 }
 
 const RowWriter = struct {

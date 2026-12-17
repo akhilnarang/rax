@@ -73,6 +73,9 @@ android {
         generateLocaleConfig = true
         // Rax is in English only, so the translations inside libraries are left out.
         localeFilters += "en"
+        // Font.Builder maps a font asset only when it is stored uncompressed, and otherwise copies
+        // the whole file into memory.
+        noCompress += ".ttf"
     }
 
     dependenciesInfo {

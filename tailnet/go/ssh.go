@@ -77,14 +77,46 @@ const (
 )
 
 const (
-	// Like rex -S ssh://..., which runs ssh with ServerAliveInterval=15 and
-	// ServerAliveCountMax=3.
-	sshKeepaliveInterval = 15 * time.Second
-	sshKeepaliveMissed   = 3
+	// Like rex -S ssh://..., which runs ssh with ServerAliveCountMax=3.
+	sshKeepaliveMissed = 3
 	// An SSH connection with no stream to Rex closes after this long, like
 	// the ControlPersist=10 of rex -S ssh://...
 	sshIdleClose = 10 * time.Second
 )
+
+// sshKeepalive is how often each SSH connection checks that the server still
+// answers. changed is closed and replaced when the interval changes, so the
+// connections that wait on it start their wait again.
+var sshKeepalive = struct {
+	sync.Mutex
+	interval time.Duration
+	changed  chan struct{}
+}{
+	// Like rex -S ssh://..., which runs ssh with ServerAliveInterval=15.
+	interval: 15 * time.Second,
+	changed:  make(chan struct{}),
+}
+
+// SetSSHKeepalive sets how often every SSH connection, open ones included,
+// checks that the server still answers. A connection ends after
+// sshKeepaliveMissed checks in a row get no answer.
+func SetSSHKeepalive(intervalMillis int32) {
+	d := time.Duration(intervalMillis) * time.Millisecond
+	sshKeepalive.Lock()
+	defer sshKeepalive.Unlock()
+	if d <= 0 || d == sshKeepalive.interval {
+		return
+	}
+	sshKeepalive.interval = d
+	close(sshKeepalive.changed)
+	sshKeepalive.changed = make(chan struct{})
+}
+
+func keepaliveInterval() (time.Duration, <-chan struct{}) {
+	sshKeepalive.Lock()
+	defer sshKeepalive.Unlock()
+	return sshKeepalive.interval, sshKeepalive.changed
+}
 
 // rexOnServer is a shell loop that runs the first rex it finds on the server
 // as "$rex" ARGS. rex -S ssh://... looks on the PATH and in ~/.local/bin.
@@ -133,8 +165,8 @@ type SSHConn struct {
 
 // ConnectSSH connects to port on addrs and signs in. addrs is a name when
 // viaTailnet is set, which dials through the node, and otherwise addresses
-// separated by spaces, tried in order. Unless login.Socket is set, it then
-// asks Rex on the server where its socket is.
+// separated by spaces, dialed as dialFirst does. Unless login.Socket is set,
+// it then asks Rex on the server where its socket is.
 func (h *DialHandle) ConnectSSH(addrs string, port int32, viaTailnet bool, timeoutMillis int32, login *SSHLogin, signer SSHSigner) (*SSHConn, error) {
 	ctx, cancel := h.withTimeout(timeoutMillis)
 	defer cancel()
@@ -385,20 +417,100 @@ func sshDial(ctx context.Context, addrs string, port int32, viaTailnet bool) (ne
 	if viaTailnet {
 		return dialNode(ctx, addrs, port)
 	}
-	var d net.Dialer
-	err := errors.New(errUnreachable + "no address")
+	var list []string
 	for _, a := range strings.Fields(addrs) {
-		addr := net.JoinHostPort(a, strconv.Itoa(int(port)))
-		conn, derr := d.DialContext(ctx, "tcp", addr)
-		if derr == nil {
-			return conn, nil
+		list = append(list, net.JoinHostPort(a, strconv.Itoa(int(port))))
+	}
+	var d net.Dialer
+	return dialFirst(ctx, list, func(ctx context.Context, addr string) (net.Conn, error) {
+		return d.DialContext(ctx, "tcp", addr)
+	})
+}
+
+// sshDialStagger is how long a dial has before the next address is dialed
+// too, as RFC 8305 (Happy Eyeballs) does.
+const sshDialStagger = 250 * time.Millisecond
+
+// dialFirst dials addrs in order, each sshDialStagger after the one before
+// or as soon as the one before fails, and returns the first connection made.
+// The other dials are cancelled, and a connection one of them still makes is
+// closed. When every dial fails, the error says that the port was refused if
+// any address refused it, and otherwise is the last address's error.
+func dialFirst(ctx context.Context, addrs []string, dial func(context.Context, string) (net.Conn, error)) (net.Conn, error) {
+	if len(addrs) == 0 {
+		return nil, errors.New(errUnreachable + "no address")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type result struct {
+		index int
+		conn  net.Conn
+		err   error
+	}
+	results := make(chan result, len(addrs))
+	started := 0
+	start := func() {
+		i := started
+		started++
+		go func() {
+			conn, err := dial(ctx, addrs[i])
+			if err != nil {
+				err = dialError(addrs[i], err)
+			}
+			results <- result{i, conn, err}
+		}()
+	}
+	start()
+	pending := 1
+	errs := make([]error, len(addrs))
+	stagger := time.NewTimer(sshDialStagger)
+	defer stagger.Stop()
+	for pending > 0 {
+		var next <-chan time.Time
+		if started < len(addrs) {
+			next = stagger.C
 		}
-		err = connectError(addr, derr)
-		if errors.Is(derr, syscall.ECONNREFUSED) {
-			err = fmt.Errorf("%sconnecting to %s: %w", sshErrRefused, addr, derr)
+		select {
+		case r := <-results:
+			pending--
+			if r.err == nil {
+				cancel()
+				go func(n int) {
+					for ; n > 0; n-- {
+						if late := <-results; late.conn != nil {
+							late.conn.Close()
+						}
+					}
+				}(pending)
+				return r.conn, nil
+			}
+			errs[r.index] = r.err
+			if started < len(addrs) {
+				start()
+				pending++
+				stagger.Reset(sshDialStagger)
+			}
+		case <-next:
+			start()
+			pending++
+			stagger.Reset(sshDialStagger)
 		}
 	}
-	return nil, err
+	for _, err := range errs {
+		if err != nil && strings.HasPrefix(err.Error(), sshErrRefused) {
+			return nil, err
+		}
+	}
+	return nil, errs[len(errs)-1]
+}
+
+// dialError says why connecting to addr failed: refused, timed out or
+// unreachable.
+func dialError(addr string, err error) error {
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return fmt.Errorf("%sconnecting to %s: %w", sshErrRefused, addr, err)
+	}
+	return connectError(addr, err)
 }
 
 func sshHandshake(ctx context.Context, raw net.Conn, login *SSHLogin, auth []ssh.AuthMethod) (*SSHConn, error) {
@@ -657,13 +769,17 @@ func (c *SSHConn) startIdle() {
 
 // keepalive closes the connection when the server stops answering.
 func (c *SSHConn) keepalive() {
-	t := time.NewTicker(sshKeepaliveInterval)
-	defer t.Stop()
 	missed := 0
 	for {
+		every, changed := keepaliveInterval()
+		t := time.NewTimer(every)
 		select {
 		case <-c.closed:
+			t.Stop()
 			return
+		case <-changed:
+			t.Stop()
+			continue
 		case <-t.C:
 		}
 		answered := make(chan bool, 1)
@@ -674,7 +790,7 @@ func (c *SSHConn) keepalive() {
 		ok := false
 		select {
 		case ok = <-answered:
-		case <-time.After(sshKeepaliveInterval):
+		case <-time.After(every):
 		case <-c.closed:
 			return
 		}

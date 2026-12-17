@@ -1,33 +1,36 @@
 package de.uditkaro.rax.ui.terminal
 
 import android.text.format.Formatter
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -39,6 +42,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -46,22 +51,28 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -95,7 +106,6 @@ import io.github.xchacha20_poly1305.libghostty.compose.GhosttyJumpToBottomButton
 import io.github.xchacha20_poly1305.libghostty.compose.GhosttyTerminal
 import io.github.xchacha20_poly1305.libghostty.compose.rememberGhosttyTerminalState
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlin.math.min
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -127,13 +137,11 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
         terminalState.hideKeyboard()
         ViewCompat.getWindowInsetsController(rootView)?.hide(WindowInsetsCompat.Type.ime())
     }
-    val scope = rememberCoroutineScope()
 
     var actions by remember { mutableStateOf(false) }
     var moreKeys by remember { mutableStateOf(false) }
     var textBox by rememberSaveable { mutableStateOf(false) }
-    // While the text box is open, a tap on the terminal leaves the keyboard with the text box.
-    terminalState.showImeOnTap = !textBox
+    var terminalFocused by remember { mutableStateOf(false) }
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle, vm) {
@@ -151,6 +159,7 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
     val tab = header.tab
     val panes = header.panes
     val imeVisible = WindowInsets.isImeVisible
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
     val terminalBackground = Color(theme.terminal.background)
     val hasScreen = session != null && font != null
     // Keys reach the pane while it shows, and while it reconnects, when they wait for the connection.
@@ -159,24 +168,35 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
     LaunchedEffect(message) {
         if (message) hideKeyboard()
     }
+    // While the text box is open, a tap on the terminal leaves the keyboard with the text box. Under a message the
+    // last screen still scrolls, but a tap there opens no keyboard.
+    terminalState.showImeOnTap = !textBox && !message
 
+    // A short window, such as a phone in landscape, leaves room for the terminal with the keyboard open only without
+    // the top bar. The configuration has the window's new height as soon as the phone rotates, on Android 10 too.
+    val short = LocalConfiguration.current.screenHeightDp.dp < SHORT_WINDOW
+    // A keyboard that a dialog's text field opened, such as rename's, types into the dialog, whose window has the
+    // focus. Only a keyboard that types into the terminal brings the key bar.
+    val terminalKeyboard = imeVisible && hasScreen && terminalFocused && windowFocused
+    val typingBar = textBox || terminalKeyboard
+    LaunchedEffect(typingBar) {
+        if (typingBar) moreKeys = false
+    }
+    BackHandler(enabled = moreKeys) { moreKeys = false }
+    // The key bar or the text box with the keyboard below it, or More keys, cover the dock and the bottom of the
+    // terminal. The terminal keeps its size, so the program in the pane gets no resize and does not redraw. Its rows
+    // move up instead, as far as the last line and the cursor need.
+    val bar = typingBar || moreKeys
     val density = LocalDensity.current
-    // A short window, such as a phone in landscape, leaves room for the terminal with the keyboard open only
-    // without the top bar.
-    val short = with(density) { LocalWindowInfo.current.containerSize.height.toDp() } < SHORT_WINDOW
-    // The key bar or the text box, and the keyboard below it, cover the dock and the bottom of the terminal. The
-    // terminal keeps its size, so the program in the pane gets no resize and does not redraw. Its rows move up
-    // instead, as far as the last line and the cursor need.
-    val bar = textBox || imeVisible
     var dockHeight by remember { mutableIntStateOf(0) }
     var barHeight by remember { mutableIntStateOf(0) }
+    var topBarHeight by remember { mutableIntStateOf(0) }
     val belowBar = WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom)
-    val topBarHeight = with(density) { TOP_BAR_HEIGHT.roundToPx() }
     // Called from the layout, which gets the keyboard's height in the frame it changes in, so the rows move with the
     // keyboard.
     val covered = { if (bar) (barHeight + belowBar.getBottom(density) - dockHeight).coerceAtLeast(0) else 0 }
-    // In a short window the top bar moves out of sight first.
-    val lift = { if (short) min(covered(), topBarHeight) else 0 }
+    // In a short window the top bar moves out of sight first while the keyboard is open.
+    val lift = { if (short && typingBar) min(covered(), topBarHeight) else 0 }
     val hidden = object : PaddingValues {
         override fun calculateLeftPadding(layoutDirection: LayoutDirection) = 0.dp
         override fun calculateTopPadding() = 0.dp
@@ -199,9 +219,11 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
                 currentWindowId = target?.windowId,
                 // The tab menu and the actions need the tab's layout.
                 enabled = tab != null,
+                otherTabWaiting = header.otherTabWaiting,
                 working = working,
                 onBack = onBack,
                 onActions = { actions = true },
+                onHeightChanged = { topBarHeight = it },
             )
 
             // Keeps the terminal from drawing over the top bar.
@@ -210,7 +232,10 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
                     GhosttyTerminal(
                         session = session,
                         state = terminalState,
-                        modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 4.dp)
+                            .onFocusChanged { terminalFocused = it.isFocused },
                         theme = remember(theme) { theme.terminal.toGhostty() },
                         darkColorScheme = theme.dark,
                         fontFamily = font,
@@ -221,7 +246,7 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
                     )
                 }
                 Box(Modifier.fillMaxSize().padding(hidden)) {
-                    if (view == PaneView.Live) {
+                    if (hasScreen) {
                         GhosttyJumpToBottomButton(
                             terminalState,
                             contentDescription = stringResource(R.string.terminal_jump_to_bottom),
@@ -279,14 +304,15 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
                     dock()
                 }
             } else {
-                Column(bottom, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // The switcher's touch area reaches 2 dp past its card, so the card stays 10 dp from the dock.
+                Column(bottom, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     switcher(Modifier)
                     dock()
                 }
             }
         }
 
-        if (short && bar) {
+        if (short && typingBar) {
             // Hides the top bar as it moves under the status bar, and takes the touches meant for it.
             Box(
                 Modifier
@@ -300,19 +326,28 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
         if (bar) {
             Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().windowInsetsPadding(belowBar)) {
                 val measured = Modifier.onSizeChanged { barHeight = it.height }
-                if (textBox) {
-                    TextBox(
+                when {
+                    textBox -> TextBox(
                         terminal = terminalState,
                         enabled = typing,
                         onFiles = vm::send,
-                        onClose = { textBox = false },
+                        onClose = {
+                            textBox = false
+                            // An open keyboard types into the terminal again, with the terminal's own input.
+                            if (imeVisible) terminalState.showKeyboard() else terminalState.focusTerminal()
+                        },
                         modifier = measured,
                     )
-                } else {
-                    KeyBar(
+                    terminalKeyboard -> KeyBar(
                         terminal = terminalState,
                         enabled = typing,
                         onHideKeyboard = hideKeyboard,
+                        modifier = measured,
+                    )
+                    else -> MoreKeys(
+                        terminal = terminalState,
+                        enabled = typing,
+                        onClose = { moreKeys = false },
                         modifier = measured,
                     )
                 }
@@ -335,11 +370,15 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
             onLeave = onBack,
         )
     }
-    if (moreKeys) {
-        MoreKeysSheet(terminalState, onDismiss = { moreKeys = false })
-    }
     // Asks before an unsafe paste, and offers a tapped link.
-    GhosttyDialogs(terminalState)
+    GhosttyDialogs(
+        terminalState,
+        containerColor = c.sheet,
+        titleColor = c.text,
+        textColor = c.textSecondary,
+        confirmColor = c.link,
+        dismissColor = c.textSecondary,
+    )
 }
 
 @Composable
@@ -350,18 +389,23 @@ private fun TopBar(
     vm: TerminalViewModel,
     currentWindowId: String?,
     enabled: Boolean,
+    otherTabWaiting: Boolean,
     working: Boolean,
     onBack: () -> Unit,
     onActions: () -> Unit,
+    onHeightChanged: (Int) -> Unit,
 ) {
     val c = Rax.colors
     var tabs by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    val waitingElsewhere = stringResource(R.string.terminal_other_tab_waiting)
     Row(
         Modifier
             .fillMaxWidth()
             .windowInsetsPadding(WindowInsets.statusBars)
-            .height(TOP_BAR_HEIGHT)
+            // Its height below the status bar, which grows with the font size.
+            .onSizeChanged { onHeightChanged(it.height) }
+            .heightIn(min = TOP_BAR_HEIGHT)
             .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -371,6 +415,7 @@ private fun TopBar(
                 Modifier
                     .clip(RoundedCornerShape(12.dp))
                     .clickable(enabled = enabled, role = Role.Button, onClickLabel = stringResource(R.string.terminal_switch_tab)) { tabs = true }
+                    .semantics { if (otherTabWaiting) stateDescription = waitingElsewhere }
                     .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -387,7 +432,8 @@ private fun TopBar(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (enabled) RaxIcon(R.drawable.ic_expand_more, null, tint = c.textSecondary, size = 16.dp)
+                        // In the warning colour while a program in another tab waits for the user.
+                        if (enabled) RaxIcon(R.drawable.ic_expand_more, null, tint = if (otherTabWaiting) c.warning else c.textSecondary, size = 16.dp)
                     }
                 }
             }
@@ -415,8 +461,9 @@ private fun TopBar(
                         },
                         onClick = {
                             tabs = false
-                            val block = w.primaryBlockId ?: return@DropdownMenuItem
-                            vm.show(PaneTarget(w.id!!, block))
+                            // The row describes the pane that waits, if one does, and that is the pane it opens.
+                            val block = row.paneId ?: return@DropdownMenuItem
+                            vm.show(PaneTarget(row.tabId, block))
                         },
                     )
                 }
@@ -464,6 +511,10 @@ private fun SendingPill(sending: Sending?, onStop: () -> Unit, modifier: Modifie
     }
 }
 
+/**
+ * The tab's panes. Each pane's touch area is 48 dp tall and reaches past the pill and the card drawn inside it, so
+ * the card draws itself and clips the pills to its shape without clipping their touches.
+ */
 @Composable
 private fun PaneSwitcher(panes: List<PaneChip>, selected: String?, modifier: Modifier, onPick: (String) -> Unit) {
     val c = Rax.colors
@@ -471,23 +522,33 @@ private fun PaneSwitcher(panes: List<PaneChip>, selected: String?, modifier: Mod
     Row(
         modifier
             .padding(horizontal = 16.dp)
-            .clip(RoundedCornerShape(22.dp))
-            .background(c.card)
+            .drawWithCache {
+                val inset = SWITCHER_CARD_INSET.toPx()
+                val radius = 22.dp.toPx()
+                val card = Path().apply { addRoundRect(RoundRect(0f, inset, size.width, size.height - inset, CornerRadius(radius))) }
+                onDrawWithContent {
+                    drawPath(card, c.card)
+                    clipPath(card) { this@onDrawWithContent.drawContent() }
+                }
+            }
             .horizontalScroll(rememberScrollState())
-            .padding(4.dp),
+            .padding(horizontal = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         panes.forEach { pane ->
             val on = pane.id == selected
-            Row(
+            val interaction = remember { MutableInteractionSource() }
+            Box(
                 Modifier
+                    .heightIn(min = 48.dp)
+                    .selectable(selected = on, interactionSource = interaction, indication = null, role = Role.Tab) { onPick(pane.id) }
+                    .semantics { if (pane.waiting) stateDescription = waiting }
+                    .padding(vertical = SWITCHER_CARD_INSET + 4.dp)
                     .clip(RoundedCornerShape(18.dp))
                     .background(if (on) c.control else Color.Transparent)
-                    .selectable(selected = on, role = Role.Tab) { onPick(pane.id) }
-                    .semantics { if (pane.waiting) stateDescription = waiting }
+                    .indication(interaction, ripple())
                     .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 Text(
                     pane.shown,
@@ -549,54 +610,58 @@ private fun PaneOverlay(
                 }
             }
         }
-        is PaneView.Failed -> Message(view.message, hasScreen) {
-            val action = view.action ?: return@Message
+        is PaneView.Failed -> {
+            val action = view.action
             val label = when (action) {
                 PaneAction.Retry -> R.string.link_retry
                 PaneAction.SignIn -> R.string.link_sign_in
                 PaneAction.AllowLocalNetwork -> R.string.link_allow
+                null -> null
             }
-            PrimaryButton(stringResource(label), { onAction(action) }, Modifier.padding(horizontal = 24.dp))
+            Message(view.message, hasScreen, label?.let { stringResource(it) }) { action?.let(onAction) }
         }
-        PaneView.ElsewhereOwned -> Message(stringResource(R.string.terminal_elsewhere), hasScreen) {
-            PrimaryButton(stringResource(R.string.terminal_use_here), onUseHere, Modifier.padding(horizontal = 24.dp))
-        }
-        PaneView.Closed -> Message(stringResource(R.string.terminal_closed), hasScreen) {
-            PrimaryButton(stringResource(R.string.back), onBack, Modifier.padding(horizontal = 24.dp))
-        }
-        PaneView.Unavailable -> Message(stringResource(R.string.terminal_unavailable), hasScreen) {
-            PrimaryButton(stringResource(R.string.back), onBack, Modifier.padding(horizontal = 24.dp))
-        }
+        PaneView.ElsewhereOwned -> Message(stringResource(R.string.terminal_elsewhere), hasScreen, stringResource(R.string.terminal_use_here), onUseHere)
+        PaneView.Closed -> Message(stringResource(R.string.terminal_closed), hasScreen, stringResource(R.string.back), onBack)
+        PaneView.Unavailable -> Message(stringResource(R.string.terminal_unavailable), hasScreen, stringResource(R.string.back), onBack)
         PaneView.Live, PaneView.Reconnecting -> Unit
     }
 }
 
 /**
- * A message in the middle of the terminal area. It dims the screen behind it, if there is one, and
- * takes the touches meant for that screen, which cannot act on the pane now.
+ * A message with its one [action]. Over the last screen it is a card at the top of the terminal, so the screen
+ * stays readable and can be scrolled and selected. Without a screen it sits in the middle.
  */
 @Composable
-private fun Message(text: String, hasScreen: Boolean, action: @Composable () -> Unit) {
+private fun Message(text: String, hasScreen: Boolean, action: String?, onAction: () -> Unit) {
     val c = Rax.colors
-    Box(
-        Modifier.fillMaxSize().then(
-            if (hasScreen) {
+    if (hasScreen) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.TopCenter) {
+            Row(
                 Modifier
-                    .background(c.page.copy(alpha = 0.86f))
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(c.card)
+                    // Takes the touches meant for the terminal under it.
                     .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
-            } else {
-                Modifier
-            },
-        ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            Modifier.padding(32.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Text(text, style = RaxType.body, color = c.text, textAlign = TextAlign.Center)
-            action()
+                    .padding(start = 16.dp, end = if (action != null) 4.dp else 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(text, Modifier.weight(1f, fill = false).padding(vertical = 12.dp), style = RaxType.footnote, color = c.text)
+                if (action != null) {
+                    TextButton(onClick = onAction) { Text(action, color = c.link, maxLines = 1) }
+                }
+            }
+        }
+    } else {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(
+                Modifier.padding(32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Text(text, style = RaxType.body, color = c.text, textAlign = TextAlign.Center)
+                if (action != null) PrimaryButton(action, onAction, Modifier.padding(horizontal = 24.dp))
+            }
         }
     }
 }
@@ -607,8 +672,11 @@ private fun Modifier.placedIf(placed: Boolean) = layout { measurable, constraint
     layout(placeable.width, placeable.height) { if (placed) placeable.place(0, 0) }
 }
 
-/** The top bar's height below the status bar. */
+/** The top bar's least height below the status bar. It grows with the font size. */
 private val TOP_BAR_HEIGHT = 60.dp
+
+/** How far the pane switcher's card sits inside its touch area, above and below. */
+private val SWITCHER_CARD_INSET = 2.dp
 
 /** Windows shorter than this hide the top bar while the keyboard is open. */
 private val SHORT_WINDOW = 480.dp

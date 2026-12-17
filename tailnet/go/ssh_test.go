@@ -628,3 +628,67 @@ func TestALostConnectionEndsAndSaysSo(t *testing.T) {
 		t.Errorf("a stream on the lost connection: %v", err)
 	}
 }
+
+func TestKeepaliveIntervalChangesOnAnOpenConnection(t *testing.T) {
+	SetSSHKeepalive(10_000)
+	t.Cleanup(func() { SetSSHKeepalive(15_000) })
+	server := passwordServer(t)
+	// Between the phone and the computer, a link that stops passing anything
+	// on and stays open, as a network that went away without a word.
+	proxy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { proxy.Close() })
+	silent := make(chan struct{})
+	go func() {
+		in, err := proxy.Accept()
+		if err != nil {
+			return
+		}
+		defer in.Close()
+		out, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(server))))
+		if err != nil {
+			return
+		}
+		defer out.Close()
+		pass := func(dst, src net.Conn) {
+			buf := make([]byte, 32<<10)
+			for {
+				n, err := src.Read(buf)
+				if err != nil {
+					return
+				}
+				select {
+				case <-silent:
+					continue
+				default:
+				}
+				dst.Write(buf[:n])
+			}
+		}
+		go pass(out, in)
+		pass(in, out)
+	}()
+	c, err := NewDialHandle().ConnectSSH("127.0.0.1", int32(proxy.Addr().(*net.TCPAddr).Port), false, 10_000,
+		&SSHLogin{User: "me", Password: "secret", Socket: "/tmp/rex.sock"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	// Answered keepalives keep the connection.
+	SetSSHKeepalive(50)
+	time.Sleep(400 * time.Millisecond)
+	if c.Closed() {
+		t.Fatal("closed while the computer answered")
+	}
+	close(silent)
+	deadline := time.Now().Add(3 * time.Second)
+	for !c.Closed() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !c.Closed() {
+		t.Error("still open after the computer stopped answering")
+	}
+}

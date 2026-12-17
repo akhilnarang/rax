@@ -12,7 +12,6 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -81,6 +80,18 @@ sealed interface Alert {
 }
 
 /**
+ * Keeps the waits that a [RexHost] knows of, so that after a restart of the app it does not alert
+ * again for a program that already waited. A wait is a program status record that is `blocked`,
+ * stored as block ID to record ID to the record's `updated_at`.
+ */
+interface WaitMemory {
+    suspend fun load(): Map<String, Map<String, String>>
+
+    /** Replaces what was saved. Calls come one at a time, and the last one holds the current waits. */
+    fun save(waits: Map<String, Map<String, String>>)
+}
+
+/**
  * Everything Rax knows about one Rex server, kept current from its events. All changes happen on
  * one coroutine, in the order the server sent them, so the state is always one the server had.
  */
@@ -89,6 +100,7 @@ class RexHost(
     val httpClient: OkHttpClient,
     identity: ClientIdentity,
     private val scope: CoroutineScope,
+    private val waitMemory: WaitMemory? = null,
 ) {
     val client = RexClient(endpoint, httpClient, identity, scope)
 
@@ -145,34 +157,31 @@ class RexHost(
 
     private val stamps = HashMap<String, Stamps>()
 
+    /** For each pane, the records that wait as Rax last knew them, by record ID, with their `updated_at`. */
+    private val waits = HashMap<String, Map<String, String>>()
+
+    /** Panes whose status was read on this connection, so each status event since shows a change as it happened. */
+    private val statusCurrent = HashSet<String>()
+
     init {
         scope.launch { client.signals.collect { inbox.send(Msg.Signal(it)) } }
         scope.launch { client.state.collect { link -> _state.update { it.copy(link = link) } } }
-        scope.launch { for (m in inbox) handle(m) }
+        scope.launch {
+            waitMemory?.let { m -> runCatching { m.load() }.getOrNull()?.let(waits::putAll) }
+            for (m in inbox) handle(m)
+        }
     }
 
-    fun start() = client.start()
+    fun start(byUser: Boolean = false) = client.start(byUser)
     fun stop() = client.stop()
-    fun retryNow() = client.retryNow()
+    fun retryNow(byUser: Boolean = false) = client.retryNow(byUser)
 
     /**
      * For a user who asks to refresh: a connection that is down tries again at once, and one that is
-     * up must answer a small call within [PROBE_MS], or it is dropped and opened again. A network that
-     * went away without a word can leave a connection that looks open until the pings notice.
+     * up gets a [RexClient.check]. Returns once the check is done.
      */
     suspend fun refresh() {
-        val connected = client.state.value as? RexClient.State.Connected
-        if (connected == null) {
-            client.start()
-            return
-        }
-        // An error reply is an answer too. Only silence means the connection is gone.
-        val answered = withTimeoutOrNull(PROBE_MS) { runCatching { client.call("server.whoami", timeoutMs = PROBE_MS) } } != null
-        if (!answered && client.state.value === connected) {
-            // Dropped without a close frame, so the server keeps this client and the new connection resumes it.
-            client.suspendConnection()
-            client.start()
-        }
+        if (client.state.value is RexClient.State.Connected) client.check() else client.start(byUser = true)
     }
 
     private fun handle(m: Msg) {
@@ -184,6 +193,7 @@ class RexHost(
                     bootstrapped = false
                     loading = false
                     firstReads.clear()
+                    statusCurrent.clear()
                     _state.update { it.copy(ready = false) }
                 }
                 is ClientSignal.Event -> {
@@ -262,6 +272,7 @@ class RexHost(
         viewDirty.clear()
         // Events from the time without a connection are gone, so every pane's facts are read again.
         factsLoaded.clear()
+        statusCurrent.clear()
         _state.update { it.copy(welcome = welcome, ready = false) }
         val g = gen
         scope.launch {
@@ -353,11 +364,17 @@ class RexHost(
         _state.update { it.copy(loaded = true) }
     }
 
-    /** Forgets the reads and stamps of panes that are no longer in [HostState.blocks]. */
+    /**
+     * Forgets the reads and stamps of panes that are no longer in [HostState.blocks], and their waits
+     * once every session's view is in, which lists every pane.
+     */
     private fun forgetGonePanes() {
-        val ids = _state.value.blocks.keys
+        val st = _state.value
+        val ids = st.blocks.keys
         factsLoaded.retainAll(ids)
         stamps.keys.retainAll(ids)
+        statusCurrent.retainAll(ids)
+        if (st.ready && st.sessions.all { it.view != null } && waits.keys.retainAll(ids)) waitMemory?.save(HashMap(waits))
     }
 
     private fun stamp(blockId: String, fact: Fact): Int = stamps[blockId]?.facts?.get(fact.ordinal) ?: 0
@@ -429,6 +446,7 @@ class RexHost(
                 updateFacts(m.blockId, m.sessionId) { f ->
                     f.copy(status = f.status.filterKeys { it in touched } + read.filterKeys { it !in touched }, statusRead = true)
                 }
+                statusCurrent += m.blockId
             }
         }
     }
@@ -438,16 +456,41 @@ class RexHost(
         val s = stamps.getOrPut(blockId, ::Stamps)
         val stamp = ++s.facts[fact.ordinal]
         records.forEach { s.records[it] = stamp }
-        updateFacts(blockId, sessionId, change)
+        updateFacts(blockId, sessionId, live = blockId in statusCurrent, change)
     }
 
-    /** Applies a change to one pane's facts. A pane that starts to wait raises an alert. */
-    private fun updateFacts(blockId: String, sessionId: String, change: (BlockFacts) -> BlockFacts) {
+    /**
+     * Applies a change to one pane's facts. [live] says that the change is an event on a connection
+     * that has read the pane's status, so the facts before it were current.
+     */
+    private fun updateFacts(blockId: String, sessionId: String, live: Boolean = false, change: (BlockFacts) -> BlockFacts) {
         val old = _state.value.blocks[blockId] ?: BlockFacts(sessionId)
         val new = change(old)
         _state.update { st -> st.copy(blocks = st.blocks + (blockId to new)) }
-        val waiting = new.waiting
-        if (waiting != null && old.waiting == null) _alerts.tryEmit(Alert.Waiting(sessionId, blockId, waiting))
+        if (new.status != old.status || new.statusRead != old.statusRead) noteWaits(blockId, sessionId, old, new, live)
+    }
+
+    /**
+     * Raises one alert each time a program in the pane starts to wait. A record that waits is the
+     * wait Rax already knew of when its `updated_at` is the one Rax kept, or when Rax saw it wait
+     * just before this report on a [live] connection. Any other record that waits has started to
+     * wait. Rex sets `updated_at` on every report, so a program that reports the same wait again
+     * while Rax has no connection counts as a new wait.
+     */
+    private fun noteWaits(blockId: String, sessionId: String, old: BlockFacts, new: BlockFacts, live: Boolean) {
+        val known = waits[blockId].orEmpty()
+        val blocked = new.status.filterValues { it.blocked }.toSortedMap()
+        val started = blocked.entries.firstOrNull { (id, record) ->
+            known[id] != record.updatedAt.orEmpty() && !(live && old.status[id]?.blocked == true)
+        }
+        // A record Rax has not seen since it last knew of it may still wait.
+        val unseen = known.filterKeys { id -> !new.statusRead && id !in new.status && id !in old.status }
+        val next = unseen + blocked.mapValues { it.value.updatedAt.orEmpty() }
+        if (next != known) {
+            if (next.isEmpty()) waits -= blockId else waits[blockId] = next
+            waitMemory?.save(HashMap(waits))
+        }
+        if (started != null) _alerts.tryEmit(Alert.Waiting(sessionId, blockId, started.value))
     }
 
     /** The desktop notification a program sent, if [e] is one. */
@@ -643,9 +686,6 @@ class RexHost(
 
 /** The longest a host's first load waits for slow or failing reads before the host shows what it has. */
 private const val LOAD_WAIT_MS = 2_000L
-
-/** How long a refresh waits for a connected server to answer. */
-private const val PROBE_MS = 5_000L
 
 /** A `file://host/path` URL from OSC 7 as a path; a plain path stays as it is. */
 fun pathOf(pwd: String): String =

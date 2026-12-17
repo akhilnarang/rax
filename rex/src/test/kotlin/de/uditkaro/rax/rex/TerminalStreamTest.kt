@@ -3,6 +3,7 @@ package de.uditkaro.rax.rex
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
@@ -109,6 +110,34 @@ class TerminalStreamTest {
         assertEquals(0L, ByteBuffer.wrap(resume, 17, 8).order(ByteOrder.LITTLE_ENDIAN).long)
         assertEquals(0x01.toByte(), rex.nextData().first.poll(10, TimeUnit.SECONDS)!![0])
         waitUntil("new stream started") { events.any { it is TerminalStream.Event.Started } }
+    }
+
+    @Test
+    fun theFirstTicketIsAskedForOnceTheSessionIsAttached() {
+        lateinit var attach: FakeRex.Request
+        val attachAsked = CountDownLatch(1)
+        rex.onRequest = { _, r ->
+            if (r.method == "session.attach") {
+                attach = r
+                attachAsked.countDown()
+                true
+            } else {
+                false
+            }
+        }
+        rex.onData = { data ->
+            data.welcome(nonce = 5)
+            data.send("screen".toByteArray())
+        }
+        host.start()
+        val control = rex.nextControl()
+        val events = collect()
+        assertTrue(attachAsked.await(10, TimeUnit.SECONDS))
+        Thread.sleep(300)
+        assertEquals(0, rex.requests.count { it == "data.connect" })
+        control.answer(attach)
+        waitUntil("stream started") { events.any { it is TerminalStream.Event.Started } }
+        assertEquals(1, rex.requests.count { it == "data.connect" })
     }
 
     @Test

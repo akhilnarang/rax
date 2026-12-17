@@ -73,6 +73,8 @@ progress_percent: i32 = -1,
 color_scheme_dark: bool = true,
 background: i32 = 0,
 foreground: i32 = 0,
+/// `terminal.compressionActivity()` when history compression last finished.
+compressed_at_activity: ?u64 = null,
 
 /// The session's GhosttyVtCallbacks, for clipboard reads the program
 /// requests. `env` is only set while Kotlin is inside a call that can run
@@ -254,6 +256,7 @@ pub fn write(self: *Session, env: *jni.Env, data: []const u8) void {
     self.env = env;
     defer self.env = null;
     self.stream.nextSlice(data);
+    self.compressHistory();
 
     // OSC 10 and 11 change the default colors without any effect callback
     // or dirty flag; diff the effective colors around each write to surface
@@ -265,6 +268,20 @@ pub fn write(self: *Session, env: *jni.Env, data: []const u8) void {
         self.background = background;
         self.foreground = foreground;
         self.markDirty();
+    }
+}
+
+/// Runs one bounded step of Ghostty's history compression while the terminal
+/// reports work for it: new history, a moved viewport, or a resize, which
+/// decompresses every page. Ghostty's renderer runs these steps on an idle
+/// timer. The bridge has no timer, so they run with the output, and history
+/// left uncompressed by a resize stays so until output arrives.
+fn compressHistory(self: *Session) void {
+    const activity = self.terminal.compressionActivity();
+    if (self.compressed_at_activity == activity) return;
+    switch (self.terminal.compress(.incremental)) {
+        .pending => {},
+        .complete, .unsupported => self.compressed_at_activity = activity,
     }
 }
 

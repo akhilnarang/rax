@@ -21,6 +21,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -48,6 +50,7 @@ import io.github.xchacha20_poly1305.libghostty.GhosttyTerminalSession
 import io.github.xchacha20_poly1305.libghostty.GhosttyTheme
 import androidx.compose.ui.res.stringResource
 import io.github.xchacha20_poly1305.libghostty.R
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
@@ -179,14 +182,35 @@ public fun GhosttyTerminal(
             .selectionMagnifier { controller.magnifierCenter }
             .drawBehind {
                 controller.frame
-                drawTerminal(controller)
+                drawTerminalBackground(controller)
+            }
+            .drawWithContent {
+                // The grid moves past the top and bottom while it scrolls, and in INSET mode into the vertical
+                // padding. The selection handles can hang out at the sides, as far as they reach.
+                val inset = contentPaddingMode == GhosttyContentPaddingMode.INSET
+                val top = if (inset) contentPadding.calculateTopPadding().toPx() else 0f
+                val bottom = size.height - if (inset) contentPadding.calculateBottomPadding().toPx() else 0f
+                val overhang = 2 * SelectionHandles.radius.toPx()
+                clipRect(-overhang, top, size.width + overhang, max(top, bottom)) {
+                    this@drawWithContent.drawContent()
+                }
             },
     ) {
-        // Its own layer, so a cursor blink draws only this.
+        // The grid and the overlay have their own layers, so a change of the grid's offset only moves them, and a
+        // cursor blink draws only the overlay.
         Spacer(
             Modifier
                 .matchParentSize()
-                .graphicsLayer()
+                .graphicsLayer { translationY = controller.gridTop }
+                .drawBehind {
+                    controller.frame
+                    drawTerminal(controller)
+                },
+        )
+        Spacer(
+            Modifier
+                .matchParentSize()
+                .graphicsLayer { translationY = controller.gridTop }
                 .drawBehind {
                     controller.frame
                     drawTerminalOverlay(controller, handleColor)

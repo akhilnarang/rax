@@ -14,6 +14,7 @@ import de.uditkaro.rax.data.PhoneKey
 import de.uditkaro.rax.data.Settings
 import de.uditkaro.rax.data.SettingsStore
 import de.uditkaro.rax.data.SshStore
+import de.uditkaro.rax.data.WaitStore
 import de.uditkaro.rax.terminal.TerminalFonts
 import de.uditkaro.rax.tailnet.Tailnet
 import de.uditkaro.rax.tailnet.TailnetStatus
@@ -99,6 +100,7 @@ class AppGraph(val app: Application) {
         dns = localNetwork.dns,
         sshStore = sshStore,
         phoneKey = phoneKey,
+        waitStore = WaitStore(app),
         tailnetUp = tailnet.status.map { it is TailnetStatus.Running }.stateIn(scope, SharingStarted.Eagerly, false),
         tailscaleApp = settings.map { it?.tailscaleApp }.stateIn(scope, SharingStarted.Eagerly, null),
         keepInBackground = backgroundAlerts.map { it == true }.stateIn(scope, SharingStarted.Eagerly, false),
@@ -129,6 +131,8 @@ class AppGraph(val app: Application) {
         if (on == null || hosts == null) null else on && hosts.isNotEmpty()
     }.stateIn(scope, SharingStarted.Eagerly, null)
 
+    private val alerts = Alerts(app, connections, backgroundAlerts, scope)
+
     init {
         scope.launch(Dispatchers.IO) { _themes.value = ThemeCatalog.load(app.assets) }
         scope.launch(Dispatchers.IO) {
@@ -136,7 +140,6 @@ class AppGraph(val app: Application) {
             val fontId = settings.filterNotNull().first().fontId
             if (!fonts.exists(fontId)) settingsStore.setFont(Settings.DEFAULT_FONT)
         }
-        Alerts(app, connections, backgroundAlerts, scope)
         scope.launch { watching.filterNotNull().collect { syncAlertService() } }
         // LAN hosts that waited for the permission connect as soon as it is granted, without waiting
         // out their retry delay.
@@ -187,6 +190,12 @@ class AppGraph(val app: Application) {
             }
         }
     }
+
+    /**
+     * The pane the user is looking at, `null, null` when no pane is on screen. While Rax is in use,
+     * alerts for other panes still show. Call on the main thread.
+     */
+    fun paneOnScreen(hostId: String?, blockId: String?) = alerts.paneOnScreen(hostId, blockId)
 
     /** Reconnects [host] now, and starts the app's Tailscale node again if the host uses it and it failed. */
     fun retry(host: Host) {

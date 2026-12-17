@@ -14,7 +14,9 @@ import de.uditkaro.rax.data.HostStore
 import de.uditkaro.rax.data.PhoneKey
 import de.uditkaro.rax.data.SshSignIn
 import de.uditkaro.rax.data.SshStore
+import de.uditkaro.rax.data.WaitStore
 import de.uditkaro.rax.rex.Alert
+import de.uditkaro.rax.rex.Cadence
 import de.uditkaro.rax.rex.ClientIdentity
 import de.uditkaro.rax.rex.HostState
 import de.uditkaro.rax.rex.RexClient
@@ -22,6 +24,7 @@ import de.uditkaro.rax.rex.RexEndpoint
 import de.uditkaro.rax.rex.RexHost
 import de.uditkaro.rax.rex.SshFailure
 import de.uditkaro.rax.tailnet.SshAuth
+import de.uditkaro.rax.tailnet.SshKeepalive
 import de.uditkaro.rax.tailnet.SshLogin
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -75,6 +78,7 @@ class Connections(
     private val dns: Dns,
     private val sshStore: SshStore,
     private val phoneKey: PhoneKey,
+    private val waitStore: WaitStore,
     /** Whether the app's Tailscale node is running, which hosts on the tailnet need before they can connect. */
     private val tailnetUp: StateFlow<Boolean>,
     /** Whether tailnet hosts go through the Tailscale app on the phone, null until the settings are read. */
@@ -126,12 +130,14 @@ class Connections(
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 inForeground.value = true
+                applyCadence()
                 backgroundJob?.cancel()
                 startAll()
             }
 
             override fun onStop(owner: LifecycleOwner) {
                 inForeground.value = false
+                applyCadence()
                 backgroundJob = scope.launch {
                     // A short grace period, so switching to another app for a moment keeps the session warm.
                     delay(BACKGROUND_GRACE_MS)
@@ -175,11 +181,15 @@ class Connections(
     /** Whether [host] reaches the tailnet through the app's own node. */
     fun usesNode(host: Host): Boolean = host.tailnet && tailscaleApp.value != true
 
+    /** The user asked to connect [hostId] now, which also tries again after a problem only the user can resolve. */
     fun retry(hostId: String) {
         val live = _live.value[hostId] ?: return
-        if (usesNode(live.host) && !tailnetUp.value) return
-        live.rex.start()
-        live.rex.retryNow()
+        if (usesNode(live.host) && !tailnetUp.value) {
+            // The host starts once the node runs, and then tries again whatever stopped it before.
+            live.rex.retryNow(byUser = true)
+            return
+        }
+        live.rex.start(byUser = true)
     }
 
     /** [RexHost.refresh] on every host that may connect now, and returns when all are done. */
@@ -198,6 +208,15 @@ class Connections(
 
     private fun startAll() {
         _live.value.values.forEach { if (canRun(it.host)) it.rex.start() }
+    }
+
+    /** Connections check and redial less often while the app runs only in the background. */
+    private val cadence: Cadence get() = if (inForeground.value) Cadence.Foreground else Cadence.Background
+
+    private fun applyCadence() {
+        val c = cadence
+        _live.value.values.forEach { it.rex.client.cadence = c }
+        SshKeepalive.setInterval(if (inForeground.value) SSH_KEEPALIVE_MS else SSH_KEEPALIVE_BACKGROUND_MS)
     }
 
     private fun sync(hosts: List<Host>, viaApp: Boolean) {
@@ -219,7 +238,8 @@ class Connections(
             val ssh = endpoint.ssh?.let { sshLink(host, it, viaNode) }
             val client = ssh?.client(http) ?: plain
             val hostScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            val rex = RexHost(endpoint, client, identity, hostScope)
+            val rex = RexHost(endpoint, client, identity, hostScope, waitStore.forHost(host.id))
+            rex.client.cadence = cadence
             // The host can be renamed later and keep this connection.
             hostScope.launch { rex.alerts.collect { _alerts.emit((_live.value[host.id]?.host ?: host) to it) } }
             hostScope.launch {
@@ -231,6 +251,7 @@ class Connections(
             if (canRun(host)) rex.start()
         }
         (old.keys - next.keys).forEach { id -> old[id]?.let(::end) }
+        waitStore.retain(hosts.map { it.id }.toSet())
         _live.value = next
         _hosts.value = hosts
     }
@@ -291,6 +312,10 @@ class Connections(
     private companion object {
         const val BACKGROUND_GRACE_MS = 30_000L
         const val SSH_CLOSE_DELAY_MS = 2_000L
+
+        /** Like `rex -S ssh://...`, which runs ssh with ServerAliveInterval=15. */
+        const val SSH_KEEPALIVE_MS = 15_000
+        const val SSH_KEEPALIVE_BACKGROUND_MS = 60_000
         const val TAG = "RaxConnections"
     }
 }

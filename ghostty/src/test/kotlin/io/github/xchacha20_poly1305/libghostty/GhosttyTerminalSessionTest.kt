@@ -1,14 +1,21 @@
 package io.github.xchacha20_poly1305.libghostty
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.yield
 import java.io.ByteArrayOutputStream
 import java.util.Base64
+import java.util.concurrent.Executors
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class GhosttyTerminalSessionTest {
 
@@ -68,6 +75,51 @@ class GhosttyTerminalSessionTest {
             assertEquals(listOf("resize 100x30", "input \u001b[48;30;100;540;900t"), transport.events)
         } finally {
             session.close()
+        }
+    }
+
+    @Test
+    fun backgroundResizesEndAtTheLastSizeBeforeTheTransportGetsIt() {
+        // One thread stands in for the main thread, so the session's main thread work stays on it.
+        val executor = Executors.newSingleThreadExecutor()
+        val main = executor.asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        try {
+            runBlocking(main) {
+                val session = GhosttyTerminalSession(GhosttyTerminalSession.Options(columns = 80, rows = 24))
+                try {
+                    val events = mutableListOf<String>()
+                    session.transport = object : GhosttyTerminalSession.Transport {
+                        override fun sendInput(data: ByteArray) {}
+
+                        override fun sendResize(columns: Int, rows: Int, widthPixels: Int, heightPixels: Int) {
+                            val grid = GhosttyRenderState()
+                            session.withTerminal { grid.update(it) }
+                            events += "resize ${columns}x$rows, terminal ${grid.columns}x${grid.rows}"
+                        }
+
+                        override fun close() {}
+                    }
+                    repeat(500) { session.feed("line $it\r\n") }
+                    val resized = CompletableDeferred<Unit>()
+                    session.resizeInBackground(40, 24, 9, 18) {}
+                    session.resizeInBackground(60, 30, 9, 18) { resized.complete(Unit) }
+                    assertTrue(session.isResizing)
+                    resized.await()
+                    assertFalse(session.isResizing)
+                    assertEquals(listOf("resize 60x30, terminal 60x30"), events)
+
+                    // Rows alone rewrap nothing, so they resize at once.
+                    session.resizeInBackground(60, 20, 9, 18) {}
+                    assertFalse(session.isResizing)
+                } finally {
+                    session.close()
+                    // Lets the close run on the main thread before it stops.
+                    yield()
+                }
+            }
+        } finally {
+            executor.shutdown()
         }
     }
 

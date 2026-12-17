@@ -103,17 +103,19 @@ class Updater(private val app: Application, private val scope: CoroutineScope) {
                     setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
                 }
             }
-            val id = installer.createSession(params)
-            installer.openSession(id).use { session ->
-                try {
+            var sessionId: Int? = null
+            try {
+                val id = installer.createSession(params)
+                sessionId = id
+                installer.openSession(id).use { session ->
                     download(release, session)
                     _state.value = UpdateState.Installing(release)
                     session.commit(statusReceiver(id))
-                } catch (e: Exception) {
-                    Log.w(TAG, "Couldn't download preview ${release.number}", e)
-                    session.abandon()
-                    _state.value = UpdateState.Available(release, Failure.Download)
                 }
+            } catch (e: Exception) {
+                Log.w(TAG, "Couldn't download preview ${release.number}", e)
+                sessionId?.let { runCatching { installer.abandonSession(it) } }
+                _state.value = UpdateState.Available(release, Failure.Download)
             }
         }
     }

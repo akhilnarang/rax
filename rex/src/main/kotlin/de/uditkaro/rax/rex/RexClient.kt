@@ -5,6 +5,7 @@ import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLException
 import kotlin.random.Random
@@ -12,12 +13,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
@@ -25,6 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -128,6 +134,18 @@ class SshFailure(val reason: Reason, message: String, val hostKey: String? = nul
     }
 }
 
+/**
+ * How often a connection that has heard nothing checks that the server still answers, and the
+ * longest wait between attempts to connect. A phone's radio stays powered for a while after each
+ * packet, so while Rax runs only in the background it checks and redials less often.
+ */
+data class Cadence(val checkMs: Long, val maxRetryMs: Long) {
+    companion object {
+        val Foreground = Cadence(checkMs = 25_000, maxRetryMs = 30_000)
+        val Background = Cadence(checkMs = 120_000, maxRetryMs = 300_000)
+    }
+}
+
 /** What the control connection tells its owner, in order. */
 sealed interface ClientSignal {
     data class Connected(val welcome: Welcome) : ClientSignal
@@ -163,8 +181,9 @@ class RexClient(
         data class Connecting(val attempt: Int, val lastProblem: Problem? = null, val failingMs: Long = 0) : State
         data class Connected(val welcome: Welcome) : State
         /**
-         * Attempt number [attempt] failed. [retryInMs] is null when retrying cannot help until
-         * something changes, such as an update. [failingMs] is how long the client had been without a
+         * Attempt number [attempt] failed. [retryInMs] is null when retrying cannot help until the user
+         * changes something, such as an update or a password, and the client then waits until the user
+         * asks ([retryNow] with `byUser`). [failingMs] is how long the client had been without a
          * connection when it failed, counted from the last connection's end, [start] or [retryNow].
          */
         data class Down(val problem: Problem, val retryInMs: Long?, val attempt: Int, val failingMs: Long = 0) : State
@@ -179,9 +198,10 @@ class RexClient(
     val signals: Flow<ClientSignal> = signalChannel.receiveAsFlow()
 
     /**
-     * Guards [loop], [failures], [failingSince], and every change a loop makes to [current], [_state],
-     * [reconnectToken] and the signals. Callers start and stop the client from several threads, and a loop that was stopped
-     * must not undo what [stop] or [suspendConnection] did.
+     * Guards [loop], [failures], [failingSince], [needsUser], [userAsked], [checking], and every change
+     * a loop makes to [current], [_state], [reconnectToken] and the signals. Callers start and stop the
+     * client from several threads, and a loop that was stopped must not undo what [stop] or
+     * [suspendConnection] did.
      */
     private val lock = Any()
     @Volatile private var current: Connection? = null
@@ -192,12 +212,38 @@ class RexClient(
     private var failures = 0
     private var failingSince = System.nanoTime()
 
-    fun start() {
+    /** The problem of the last attempt when only the user can resolve it. It stays while the client is suspended. */
+    private var needsUser: Problem? = null
+
+    /** The user asked to try again while [needsUser] held the loop. */
+    private var userAsked = false
+
+    /** The check under way and the connection it checks. */
+    private var checking: Pair<Connection, Deferred<Unit>>? = null
+
+    /** The control connection checks the server itself, at the [cadence]'s interval, so OkHttp sends no pings on it. */
+    private val controlHttp = http.newBuilder().pingInterval(0, TimeUnit.MILLISECONDS).build()
+
+    private val _cadence = MutableStateFlow(Cadence.Foreground)
+
+    /** How often the connection checks the server and how long attempts wait at most. A change applies at once. */
+    var cadence: Cadence
+        get() = _cadence.value
+        set(value) {
+            _cadence.value = value
+        }
+
+    /**
+     * Starts the client, or does what [retryNow] does when it runs. [byUser] says that the user asked,
+     * which also tries again after a problem only the user can resolve.
+     */
+    fun start(byUser: Boolean = false) {
         synchronized(lock) {
             if (loop?.isActive == true) {
-                retryNow()
+                retryNow(byUser)
                 return
             }
+            if (byUser) needsUser = null
             failures = 0
             failingSince = System.nanoTime()
             val job = scope.launch(start = CoroutineStart.LAZY) { run() }
@@ -207,19 +253,75 @@ class RexClient(
     }
 
     /**
-     * Tries again at once, and counts from the start again, for a moment when a new attempt can work:
-     * the app opened, the network changed, or the user asked. An attempt that is under way goes on and
-     * counts as the first. Does nothing while connected.
+     * For a moment when a new attempt can work: the app opened, the network changed, or the user
+     * asked. A connection that is up gets a [check]. One that is down tries again at once and counts
+     * from the start again, and an attempt that is under way goes on and counts as the first. A
+     * problem only the user can resolve, such as a refused sign-in, is tried again only when
+     * [byUser] is true, because each attempt would be one more refused sign-in on the server.
      */
-    fun retryNow() {
+    fun retryNow(byUser: Boolean = false) {
         synchronized(lock) {
             val st = _state.value
-            if (st is State.Connected) return
+            if (st is State.Connected) {
+                scope.launch { check() }
+                return
+            }
+            if (needsUser != null) {
+                if (!byUser) return
+                needsUser = null
+                userAsked = true
+            }
             failures = 0
             failingSince = System.nanoTime()
             if (st is State.Connecting) _state.value = st.copy(attempt = 0)
         }
         wake.trySend(Unit)
+    }
+
+    /**
+     * Checks that the connection still answers: a small call must get its answer, or some other
+     * message must arrive, within [CHECK_TIMEOUT_MS]. A connection that stays silent is dropped
+     * without a close frame, so the server keeps this client, and the next connection starts at once
+     * and resumes it. A network that went away without a word leaves a connection that looks open.
+     * Returns once the check is done; a check of the same connection that is under way is joined.
+     */
+    suspend fun check() {
+        val running = synchronized(lock) {
+            val conn = current?.takeIf { _state.value is State.Connected } ?: return
+            checking?.takeIf { (c, job) -> c === conn && job.isActive }?.second
+                ?: scope.async { probe(conn) }.also { checking = conn to it }
+        }
+        running.await()
+    }
+
+    private suspend fun probe(conn: Connection) {
+        val since = conn.heard
+        val reply = runCatching { request(conn, "server.whoami", null, CHECK_TIMEOUT_MS) }
+        // An error reply is an answer too. Only silence means the connection is gone.
+        val silent = (reply.exceptionOrNull() as? RexException)?.code == "timeout" && conn.heard == since
+        if (!silent) return
+        synchronized(lock) {
+            if (current !== conn) return
+            conn.silent = true
+            conn.closed.complete(Problem.Unreachable("no answer"))
+            conn.ws?.cancel()
+        }
+    }
+
+    /** Checks [conn] each time it has heard nothing for the cadence's interval. */
+    private suspend fun watch(conn: Connection) {
+        var checked = conn.heard
+        while (true) {
+            val cadence = _cadence.value
+            val quietMs = (System.nanoTime() - maxOf(conn.heard, checked)) / 1_000_000
+            val left = cadence.checkMs - quietMs
+            if (left > 0) {
+                withTimeoutOrNull(left) { _cadence.first { it != cadence } }
+                continue
+            }
+            checked = System.nanoTime()
+            check()
+        }
     }
 
     /** Closes the connection with a close frame, which ends this client on the server at once. */
@@ -228,6 +330,7 @@ class RexClient(
             closeFrameOnEnd = true
             end { it.close(1000, null) }
             reconnectToken = null
+            needsUser = null
         }
     }
 
@@ -301,6 +404,10 @@ class RexClient(
      */
     suspend fun callWithSeq(method: String, payload: JsonObject? = null, timeoutMs: Long = 20_000): Reply {
         val conn = current?.takeIf { _state.value is State.Connected } ?: throw RexException.notConnected()
+        return request(conn, method, payload, timeoutMs)
+    }
+
+    private suspend fun request(conn: Connection, method: String, payload: JsonObject?, timeoutMs: Long): Reply {
         val id = "r" + nextId.incrementAndGet()
         val reply = CompletableDeferred<Reply>()
         conn.pending[id] = reply
@@ -341,13 +448,23 @@ class RexClient(
 
     private suspend fun run() {
         val me = currentCoroutineContext().job
+        // A client started again after a suspend keeps waiting for the user.
+        var waiting = false
+        whileCurrent(me) {
+            needsUser?.let {
+                _state.value = State.Down(it, null, failures)
+                waiting = true
+            }
+        }
+        if (waiting) waitForUser(me)
         while (true) {
             val conn = Connection()
             val opened = whileCurrent(me) {
                 val down = _state.value as? State.Down
                 _state.value = State.Connecting(failures, down?.problem, down?.failingMs ?: 0)
+                userAsked = false
                 current = conn
-                conn.ws = http.newWebSocket(
+                conn.ws = controlHttp.newWebSocket(
                     Request.Builder()
                         .url(endpoint.controlUrl)
                         .header("Sec-WebSocket-Protocol", CONTROL_SUBPROTOCOL)
@@ -374,10 +491,14 @@ class RexClient(
                 // A wake from before this connection is not a reason to skip the wait after it.
                 wake.tryReceive()
                 reconnectToken = conn.token
+                needsUser = null
                 _state.value = State.Connected(welcome)
                 signalChannel.trySend(ClientSignal.Connected(welcome))
             }
-            conn.closed.await()
+            coroutineScope {
+                val watching = launch { watch(conn) }
+                conn.closed.await().also { watching.cancel() }
+            }
         } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
             conn.ws?.cancel()
             Problem.Unreachable("no answer")
@@ -390,23 +511,36 @@ class RexClient(
         conn.fail(RexException.notConnected())
 
         var retry: Long? = null
+        var silent = false
         val stillCurrent = whileCurrent(me) {
             val now = System.nanoTime()
             if (conn.working) failingSince = now
             val failed = failures++
             retry = retryDelay(problem, failed)
+            if (retry == null) needsUser = problem
+            silent = conn.silent
             if (current === conn) current = null
             signalChannel.trySend(ClientSignal.Disconnected(problem))
             _state.value = State.Down(problem, retry, failed, (now - failingSince) / 1_000_000)
         }
-        if (!stillCurrent) return
+        // A connection that a check found silent is opened again at once.
+        if (!stillCurrent || silent) return
         // retryNow() ends the wait.
         when (val wait = retry) {
-            null -> wake.receive()
+            null -> waitForUser(me)
             else -> select {
                 wake.onReceive {}
                 onTimeout(wait) {}
             }
+        }
+    }
+
+    /** Waits until the user asks to try again, or until [me] is no longer the loop. */
+    private suspend fun waitForUser(me: Job) {
+        while (true) {
+            wake.receive()
+            var asked = false
+            if (!whileCurrent(me) { asked = userAsked } || asked) return
         }
     }
 
@@ -415,7 +549,7 @@ class RexClient(
         if (problem is Problem.Refused && problem.httpStatus == 403) return null
         // Trying again cannot help until the user changes something on the computer or in Rax.
         if (problem is Problem.Ssh && !problem.reason.network && problem.reason != SshFailure.Reason.RexFailed && problem.reason != SshFailure.Reason.Other) return null
-        val base = minOf(30_000L, 500L shl minOf(attempt, 6))
+        val base = minOf(_cadence.value.maxRetryMs, 500L shl minOf(attempt, 10))
         return base + Random.nextLong(base / 5 + 1)
     }
 
@@ -429,6 +563,10 @@ class RexClient(
         var token: String? = null
         /** Set by [markWorking]. Guarded by [lock]. */
         var working = false
+        /** When the last message arrived, on the [System.nanoTime] clock. */
+        @Volatile var heard = System.nanoTime()
+        /** Set when a [check] found the connection silent and dropped it. Guarded by [lock]. */
+        var silent = false
 
         fun fail(e: Exception) {
             welcome.completeExceptionally(e)
@@ -456,6 +594,7 @@ class RexClient(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                heard = System.nanoTime()
                 val message = runCatching { RexJson.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
                 when (message.str("type")) {
                     "welcome" -> onWelcome(message)
@@ -564,6 +703,9 @@ class RexClient(
 
         /** Signing in to SSH and starting Rex on the computer come before the handshake. */
         private const val SSH_HANDSHAKE_TIMEOUT_MS = 30_000L
+
+        /** How long a [check] waits for the server to answer. */
+        private const val CHECK_TIMEOUT_MS = 5_000L
     }
 }
 

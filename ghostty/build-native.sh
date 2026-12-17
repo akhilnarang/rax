@@ -72,7 +72,7 @@ case "$command" in
       abi="${pair%%:*}"
       prefix="$here/build/zig-out/$abi"
       rm -rf "$prefix"
-      zig_build "-Dtarget=${pair#*:}" -Doptimize=ReleaseSmall --prefix "$prefix"
+      zig_build "-Dtarget=${pair#*:}" -Doptimize=ReleaseFast --prefix "$prefix"
       mkdir -p "$out/$abi"
       cp "$prefix"/lib/*.so "$out/$abi/"
     done

@@ -60,10 +60,11 @@ class SshAttempt {
     private val handle: DialHandle = Libtailnet.newDialHandle()
 
     /**
-     * Signs in on [port] of [addresses], which are IP addresses separated by spaces, tried in
-     * order. With [viaTailnet], [addresses] is one name that the app's Tailscale node dials, and
-     * the node must be running. With [jump], Rax signs in to the jump host first, [viaTailnet]
-     * applies to it, and [addresses] is the computer's name, which the jump host looks up.
+     * Signs in on [port] of [addresses], which are IP addresses separated by spaces. They are
+     * dialed 250 ms apart and the first that connects is used. With [viaTailnet], [addresses] is
+     * one name that the app's Tailscale node dials, and the node must be running. With [jump], Rax
+     * signs in to the jump host first, [viaTailnet] applies to it, and [addresses] is the
+     * computer's name, which the jump host looks up.
      */
     fun connect(addresses: String, port: Int, viaTailnet: Boolean, login: SshLogin, timeoutMillis: Int, jump: SshJump? = null): SshConnection {
         val signer = login.signer() ?: jump?.login?.signer()
@@ -163,6 +164,11 @@ fun sshClientBuilder(base: OkHttpClient, open: (SshAttempt) -> Int): OkHttpClien
         .proxy(Proxy.NO_PROXY)
         // A failed sign-in must not be tried again at once, which can lock the account.
         .retryOnConnectionFailure(false)
+}
+
+/** How often every SSH connection, open ones included, sends a keepalive. A connection ends after 3 go unanswered. */
+object SshKeepalive {
+    fun setInterval(intervalMillis: Int) = Libtailnet.setSSHKeepalive(intervalMillis)
 }
 
 /** Helpers for the keys Rax signs in with. */

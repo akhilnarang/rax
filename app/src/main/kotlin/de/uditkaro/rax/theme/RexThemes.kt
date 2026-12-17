@@ -3,6 +3,7 @@ package de.uditkaro.rax.theme
 import android.content.res.AssetManager
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import kotlinx.serialization.Serializable
@@ -80,32 +81,45 @@ class ThemeCatalog(val themes: List<RexTheme>) {
             val ui = source.ui
             fun c(name: String) = parseColor(ui[name] ?: error("${source.id}: missing ui.$name"))
             val t = source.terminal
+            // A dark theme's page is its canvas; a light one uses the sidebar's tint so the raised
+            // cards stand out from it the way grouped lists need.
+            val page = if (source.dark) c("canvas") else c("surfaceSubtle")
+            val card = c("surfaceRaised")
+            val menu = if (source.dark) c("surfaceSubtle") else c("surface")
+            val control = c("controlPressed")
+            val content = c("content")
+            val terminalBackground = parseColor(t.background)
+            // Coloured text can be on a card, on the page or a sheet, or in a menu.
+            val underText = listOf(card, page, menu)
             return RexTheme(
                 id = source.id,
                 name = source.name,
                 dark = source.dark,
                 colors = RaxColors(
                     dark = source.dark,
-                    // A dark theme's page is its canvas; a light one uses the sidebar's tint so the
-                    // raised cards stand out from it the way grouped lists need.
-                    page = if (source.dark) c("canvas") else c("surfaceSubtle"),
-                    card = c("surfaceRaised"),
-                    sheet = if (source.dark) c("surfaceSubtle") else c("surface"),
+                    page = page,
+                    card = card,
+                    // Sheets and dialogs hold cards and fields, which must stand out from them as
+                    // much as from the page.
+                    sheet = page,
+                    menu = menu,
                     stroke = c("stroke"),
                     strokeStrong = c("strokeStrong"),
-                    control = c("controlPressed"),
-                    text = c("content"),
+                    control = control,
+                    text = content,
                     textSecondary = c("contentSecondary"),
                     textTertiary = c("contentTertiary"),
                     accent = c("accent"),
-                    link = readableOn(c("accent"), c("surfaceRaised"), c("content")),
+                    link = readableOn(c("accent"), underText, content),
                     onAccent = c("accentOnSolid"),
                     accentContainer = c("accentContainer"),
                     onAccentContainer = c("accentOnContainer"),
-                    danger = c("danger"),
-                    warning = c("warning"),
+                    danger = readableOn(c("danger"), underText, content),
+                    // A waiting pane's name is also on the plate that marks the selected pane, and
+                    // the terminal screen's tab switcher is on the terminal's background.
+                    warning = readableOn(c("warning"), underText + control.compositeOver(card) + terminalBackground, content),
                     success = c("success"),
-                    terminalBackground = parseColor(t.background),
+                    terminalBackground = terminalBackground,
                     terminalForeground = parseColor(t.foreground),
                 ),
                 terminal = TerminalColors(
@@ -132,21 +146,24 @@ fun parseArgb(hex: String): Int {
 }
 
 /**
- * [color] when it reads well as text on [background], else [color] moved toward [toward] until it
- * does. Some themes have a muted accent meant for filled controls, which is too faint for words and
- * icons, and links must still look like links.
+ * [color] when it reads well as text on each of [backgrounds], else [color] moved toward [toward]
+ * until it does. Some themes have a muted accent meant for filled controls, or a warning or danger
+ * colour too light for a light page, which are too faint for words and icons.
  */
-internal fun readableOn(color: Color, background: Color, toward: Color): Color {
-    for (step in 0..LINK_STEPS) {
-        val candidate = lerp(color, toward, step.toFloat() / LINK_STEPS)
-        if (contrast(candidate, background) >= 4.5f) return candidate
+internal fun readableOn(color: Color, backgrounds: List<Color>, toward: Color): Color {
+    for (step in 0..READABLE_STEPS) {
+        val candidate = lerp(color, toward, step.toFloat() / READABLE_STEPS)
+        if (backgrounds.all { contrast(candidate, it) >= READABLE_CONTRAST }) return candidate
     }
     return toward
 }
 
-private const val LINK_STEPS = 20
+/** WCAG's minimum contrast for normal text. */
+internal const val READABLE_CONTRAST = 4.5f
 
-private fun contrast(a: Color, b: Color): Float {
+private const val READABLE_STEPS = 20
+
+internal fun contrast(a: Color, b: Color): Float {
     val x = a.luminance() + 0.05f
     val y = b.luminance() + 0.05f
     return maxOf(x, y) / minOf(x, y)

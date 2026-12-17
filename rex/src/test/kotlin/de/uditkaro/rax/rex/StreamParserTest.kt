@@ -137,6 +137,30 @@ class StreamParserTest {
     }
 
     @Test
+    fun largeSnapshotInManyMessagesComesOutWhole() {
+        // Pages of scrollback, several times the size of the blocks the parser keeps them in.
+        val pages = (0 until 40).fold(ByteArray(0)) { acc, n -> acc + record(3, ByteArray(9_000 + n) { (it * 31 + n).toByte() }) }
+        val snap = "GHOSTSNP".toByteArray() + byteArrayOf(1, 0) + record(1, ByteArray(30)) + pages + record(6, ByteArray(4))
+        val tail = "x".repeat(70_000) + "\u001b[0m"
+        val stream = snap + rex("""{"type":"resize","cols":80,"rows":24}""") + tail.toByteArray()
+        for (chunk in listOf(1_000, 65_536, 65_537, 100_003)) {
+            val parser = StreamParser(nonce)
+            val parts = stream.toList().chunked(chunk).flatMap { parser.feed(it.toByteArray()) }
+            assertArrayEquals("chunk $chunk", snap, (parts.single { it is StreamPart.Snapshot } as StreamPart.Snapshot).bytes)
+            assertTrue("chunk $chunk", parts.contains(StreamPart.Resize(80, 24, null)))
+            assertEquals("chunk $chunk", tail, output(parts))
+        }
+    }
+
+    @Test
+    fun longStreamWithoutSnapshotIsAllOutput() {
+        val text = (0 until 200_000).map { 'a' + it % 26 }.joinToString("")
+        val parts = StreamParser(nonce).feed(text.toByteArray())
+        assertNull((parts[0] as StreamPart.Snapshot).bytes)
+        assertEquals(text, output(parts))
+    }
+
+    @Test
     fun outputWithoutEscapeIsPassedOnWhole() {
         val parser = StreamParser(nonce)
         parser.feed(fakeSnapshot())

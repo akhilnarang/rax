@@ -30,14 +30,21 @@ pub const Placement = extern struct {
 /// image as soon as it is added.
 const max_image_pixels = 16 * 1024 * 1024;
 
-/// Collects the placements visible in the viewport, ordered by z. Virtual
-/// (unicode placeholder) placements and those relative to them come from
-/// the render state, so call this after a snapshot.
+/// Collects the placements visible in the rows the last snapshot read (the
+/// viewport and the rows around it), ordered by z. Virtual (unicode
+/// placeholder) placements and those relative to them come from the render
+/// state, so call this after a snapshot.
 pub fn placements(session: *Session, alloc: std.mem.Allocator) ![]Placement {
     const t = &session.terminal;
     const screen = t.screens.active;
     const storage = &screen.kitty_images;
     if (storage.generation == 0) return &.{};
+
+    const overscan = session.render.overscan;
+    const rows: Rows = .{
+        .first = -@as(i32, overscan.above),
+        .end = @as(i32, t.rows) + overscan.below,
+    };
 
     var list: std.ArrayList(Placement) = .empty;
     errdefer list.deinit(alloc);
@@ -47,7 +54,7 @@ pub fn placements(session: *Session, alloc: std.mem.Allocator) ![]Placement {
         const p = entry.value_ptr;
         if (p.location == .virtual) continue;
         const image = storage.images.getPtr(entry.key_ptr.image_id) orelse continue;
-        const pos = viewportPos(p, image, t) orelse continue;
+        const pos = viewportPos(p, image, t, rows) orelse continue;
         const pixels = p.pixelSize(image.*, t);
         const source = p.sourceRect(image.*);
         if (pixels.width == 0 or pixels.height == 0 or
@@ -108,13 +115,17 @@ fn appendVirtual(
     }
 }
 
+/// Viewport rows from `first` up to, not including, `end`.
+const Rows = struct { first: i32, end: i32 };
+
 /// The viewport cell a placement starts at, or null when no part of it is
-/// in the viewport. Relative placements resolve through their parent
-/// chain; chains rooted at a virtual placement come from the render state.
+/// in `rows`. Relative placements resolve through their parent chain;
+/// chains rooted at a virtual placement come from the render state.
 fn viewportPos(
     p: *const graphics.ImageStorage.Placement,
     image: *const graphics.Image,
     t: *vt.Terminal,
+    rows: Rows,
 ) ?struct { col: i32, row: i32 } {
     const Origin = struct { pin: *const vt.Pin, col_offset: i32 = 0, row_offset: i32 = 0 };
     const origin: Origin = switch (p.location) {
@@ -142,7 +153,7 @@ fn viewportPos(
     const col = @as(i32, @intCast(pin.x)) +| origin.col_offset;
 
     const grid = p.gridSize(image.*, t);
-    const visible = @as(i64, row) + grid.rows > 0 and row < t.rows and
+    const visible = @as(i64, row) + grid.rows > rows.first and row < rows.end and
         @as(i64, col) + grid.cols > 0 and col < t.cols;
     return if (visible) .{ .col = col, .row = row } else null;
 }

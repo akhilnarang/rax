@@ -53,6 +53,10 @@ The release build uses R8 in full mode with `proguard-android-optimize.txt`, and
   English only.
 - `dependenciesInfo.includeInApk = false` leaves out the dependency list that only Google Play
   reads.
+- `noCompress += ".ttf"` stores the fonts uncompressed, in the APK and in the bundle, so
+  `Font.Builder` maps them from the APK. A compressed font is copied whole into memory each time
+  it loads, and the two fallback fonts are 3.3 MB and 2.6 MB. It makes the APK about 7.7 MB
+  larger.
 
 Keep rules that must stay:
 
@@ -75,6 +79,9 @@ After any rule change, test a release build on a device: R8 problems show up onl
   `-s -w`. See the `tailnet` skill.
 - `libghostty_jni.so` is built with Zig during the Gradle build by `ghostty/build-native.sh`, with
   a 16 KB max page size. See `ghostty/README.md`.
+- It is built with `ReleaseFast`, because parsing, rewrapping on resize and snapshot decoding run
+  in it, partly under a lock the main thread also takes. That makes it about 0.5 MB larger per ABI
+  than `ReleaseSmall`.
 
 ## Preview workflow
 

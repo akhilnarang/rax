@@ -42,11 +42,15 @@ out.
   app matches the user's terminal and Rex's own windows. The user picks one light and one dark
   theme, and the appearance setting (system, light or dark) decides which one is active.
 - The accent is for actions only: buttons, links, selection and the cursor. Use `link` for accent
-  text and icons. It switches to a readable colour when the theme's accent is too faint.
+  text and icons. It switches to a readable colour when the theme's accent is too faint, and so do
+  `warning` and `danger`.
+- Sheets and dialogs have the page's colour, so cards and fields on them stand out as much as on
+  the page.
 - Coloured dots before a host's name mean connectivity and nothing else (`StatusDot`: filled when
   the computer is online, a ring when it is not). The one other dot is the accent dot on the
   settings button for an update.
-- A program that waits for the user is shown with the `warning` colour on its own row or tab.
+- A program that waits for the user is shown with the `warning` colour on its own row or tab, and
+  on the arrow of the terminal screen's tab switcher while it is in another tab.
 - `danger` is only for actions that remove something.
 
 ## Type
@@ -87,7 +91,8 @@ light rim inside the edge and a faint dark line around it (`drawTile` in `Progra
 
 A bottom sheet is a `RaxSheet`. It keeps the screen behind it dimmed while the user drags it, and
 the dim fades only when the sheet leaves. Material's own sheet drops its dim as soon as a drag
-passes the point where letting go would close it.
+passes the point where letting go would close it. A tapped row lets the sheet slide away first,
+and then its action or dialog follows.
 
 ## Home
 
@@ -132,13 +137,16 @@ editor at the new key's fingerprint and Trust.
 ## The terminal screen
 
 - The top bar has back, the tab's program, title and session (tap it to switch tabs), and a menu
-  for pane, tab and session actions.
+  for pane, tab and session actions. A tab in the menu opens the pane that waits, if one does, as
+  its row on Home does.
 - Below the terminal there is a pane switcher (only when the tab has more than one pane) and a dock
   with the keys a pane needs most without a keyboard: keyboard, Esc, up, down, Return, and more
-  keys.
-- With the keyboard open, a key row above it gives Esc, Tab, Ctrl, Alt and arrows. Ctrl and Alt
-  apply to the next key on a tap and stay on after a double tap. Arrows repeat while held. Holding
-  Tab sends Shift+Tab.
+  keys. More keys opens two even rows of keys in place of the dock, until it is closed or paste is
+  tapped. Like the keyboard, it covers the bottom of the terminal without a dim.
+- With the keyboard open for the terminal, a key row above it gives Esc, Tab, Ctrl, Alt and arrows.
+  Ctrl and Alt apply to the next key on a tap and stay on after a double tap. Arrows act on the
+  press and repeat while held. Holding Tab sends Shift+Tab. A keyboard that types into a dialog,
+  such as rename's, brings no key row.
 - In a short window, such as a phone in landscape, the pane switcher sits next to the dock, and the
   top bar moves out of sight while the keyboard is open, so the terminal keeps some rows.
 - The keyboard covers the bottom of the terminal and does not resize the pane. The rows move up
@@ -146,12 +154,16 @@ editor at the new key's fingerprint and Trust.
   redraw, and the screen flickers each time the keyboard opens or closes.
 - The terminal area is never blank without a reason on screen. It shows loading, the terminal,
   reconnecting over the last screen, or a message with one action. See `pane-pipeline`.
-- While a message covers the last screen, the screen takes no touches and the keys are off, and
-  the keyboard closes. While there is no screen, the keys are off too.
+- Over the last screen, a message and its action sit in a small card at the top of the terminal,
+  and the screen can still be read, scrolled and selected. The keys are off, a tap opens no
+  keyboard, and the keyboard closes. Without a screen, the message sits in the middle, and the keys
+  are off too.
 - The terminal takes keys raw, without autocorrect, suggestions or voice input, because a
   keyboard that edits its own copy of the text drifts from what the terminal shows. "Type in a
   text box" in the actions sheet opens a field with all of the keyboard's help, in place of the
-  key row and the dock, until it is closed. Send pastes the text into the pane and presses Return.
+  key row and the dock, until it is closed. Send pastes the text into the pane, then presses
+  Return and clears the field. If the user cancels a paste that asks first, the text stays.
+  Closing the field gives the keys back to the terminal.
 - Closing a session's last tab, or the last pane of its last tab, ends the session, as on the
   desktop, and the confirmation says so.
 - Files go to the computer from Send files in the actions sheet, from images the keyboard inserts,

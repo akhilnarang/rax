@@ -26,8 +26,10 @@ data class RaxColors(
     val page: Color,
     /** A grouped list, a field group, a key. */
     val card: Color,
-    /** A bottom sheet. */
+    /** A bottom sheet or a dialog. */
     val sheet: Color,
+    /** A pop-up menu. */
+    val menu: Color,
     /** Dividers inside a card. */
     val stroke: Color,
     /** Outlines that must be seen, such as an unselected theme swatch. */
@@ -83,7 +85,7 @@ fun RaxTheme(theme: RexTheme, content: @Composable () -> Unit) {
             onSurfaceVariant = c.textSecondary,
             surfaceContainerLowest = c.page,
             surfaceContainerLow = c.sheet,
-            surfaceContainer = c.sheet,
+            surfaceContainer = c.menu,
             surfaceContainerHigh = c.sheet,
             surfaceContainerHighest = c.card,
             outline = c.strokeStrong,

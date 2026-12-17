@@ -9,14 +9,37 @@ MIT, see `LICENSE`), Kotlin bindings for Ghostty's libghostty-vt, with these cha
   Android resources in English.
 - `GhosttyTerminalSession.restore` restores a session from a GHOSTSNP snapshot with Ghostty's
   `snapshot.decode` (`Session.restore` in `native/src/Session.zig`).
+- The scrollback is kept compressed. Each write runs one step of Ghostty's incremental
+  compression while the terminal reports work for it (`Session.compressHistory`), because the
+  bridge has no idle timer like Ghostty's renderer.
 - `GhosttyTerminalState.sendKey` takes modifiers and the key's text, for keys such as Shift+Tab
   and Ctrl+C.
 - `GhosttyTerminalState.onReceiveContent` takes the files the keyboard inserts (images, GIFs,
   stickers) and the file that Paste finds on the clipboard (`GhosttyClipboard.getFile`).
 - In `GhosttyContentPaddingMode.SCROLL_UNDER`, the rows move up no further than keeps the visible
   cursor in sight, and a new `contentPadding` applies in the frame it changes in.
+- Each terminal update is drawn in the display frame that reads it. Before the first update the
+  terminal draws nothing, so the app's background shows.
+- A resize from `GhosttyTerminal` that changes the column count rewraps the scrollback on a
+  background thread (`GhosttyTerminalSession.resizeInBackground`). The last frame stays on screen
+  until it is done, and the transport gets the size after the terminal has it.
+- `GhosttyJumpToBottomButton` shows while `GhosttyTerminalState.followsBottom` is false, also
+  after a small scroll that only moves the newest rows back under the bottom padding.
+- A touch scroll or fling through the scrollback follows the finger by pixels: the viewport moves
+  by whole rows, and the grid's layer by the rest. The render state also has the row above and the
+  row below the viewport, when they exist (Ghostty's overscan, `native/src/snapshot.zig`), so the
+  rows that come into view at the edges are drawn, and a long press on a row that shows in part
+  selects that row. A scroll that goes to the program, on the alternate screen or with mouse
+  reporting, still moves by whole rows.
+- Pinch zoom scales the drawing with the distance between the fingers, within
+  `GhosttyTerminalState.fontSizeRangeSp`, and sets the nearest whole sp size when they lift.
+- While the finger of a selection drag (a long press, a selection handle, or a mouse) is in the
+  band along the top or bottom edge, the terminal scrolls by itself each frame, faster the deeper
+  in the band the finger is.
+- `GhosttyTerminalState.pasteText` takes `onPasted`, which runs once the paste went out,
+  `focusTerminal` is public, and `GhosttyDialogs` takes the app's colours.
 - `build-native.sh` builds the native part, in place of the upstream Gradle plugin, for arm64-v8a
-  and x86_64 at API level 29.
+  and x86_64 at API level 29, with `ReleaseFast`.
 - The unit tests run on the JVM against a build of the JNI library for the computer that runs
   them.
 

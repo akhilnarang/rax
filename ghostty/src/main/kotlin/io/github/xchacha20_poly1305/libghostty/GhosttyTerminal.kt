@@ -41,17 +41,19 @@ public class GhosttyTerminal internal constructor() {
         GhosttyVt.nativeScrollToBottom(handle)
     }
 
-    /** The URI of the OSC 8 hyperlink at a cell. */
+    /** The URI of the OSC 8 hyperlink at a cell. [row] may lie outside the viewport, like the rows of [select]. */
     public fun hyperlinkAt(column: Int, row: Int): String? =
         GhosttyVt.nativeHyperlinkAt(handle, column, row)?.toString(Charsets.UTF_8)
 
+    /** Selects the word at a cell. [row] may lie outside the viewport, like the rows of [select]. */
     public fun selectWord(column: Int, row: Int): Boolean = GhosttyVt.nativeSelectWord(handle, column, row)
 
     public fun selectAll(): Boolean = GhosttyVt.nativeSelectAll(handle)
 
     /**
-     * Selects the cells from the anchor to the given cell in reading order, both included. [anchorRow] may lie
-     * outside the viewport: negative above it, the viewport's row count or more below it.
+     * Selects the cells from the anchor to the given cell in reading order, both included. Either row may lie outside
+     * the viewport: negative above it, the viewport's row count or more below it. A row past either end of the
+     * scrollback selects nothing.
      */
     public fun select(anchorColumn: Int, anchorRow: Int, column: Int, row: Int): Boolean =
         GhosttyVt.nativeSetSelection(handle, anchorColumn, anchorRow, column, row)

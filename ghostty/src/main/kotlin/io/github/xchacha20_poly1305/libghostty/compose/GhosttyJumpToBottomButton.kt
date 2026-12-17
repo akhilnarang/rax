@@ -19,8 +19,9 @@ import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.unit.dp
 
 /**
- * A button that scrolls the terminal of [state] back to the bottom, shown while the viewport is in the scrollback.
- * Place it over the terminal, for example aligned to the bottom end of a `Box` holding both.
+ * A button that scrolls the terminal of [state] back to the newest rows, shown while it does not follow them
+ * ([GhosttyTerminalState.followsBottom]). Place it over the terminal, for example aligned to the bottom end of a
+ * `Box` holding both.
  */
 @Composable
 public fun GhosttyJumpToBottomButton(
@@ -31,7 +32,7 @@ public fun GhosttyJumpToBottomButton(
     contentColor: Color = contentColorFor(containerColor),
 ) {
     AnimatedVisibility(
-        visible = !state.scrollbar.isAtBottom,
+        visible = !state.followsBottom,
         modifier = modifier,
         enter = fadeIn() + scaleIn(),
         exit = fadeOut() + scaleOut(),

@@ -5,6 +5,7 @@ import android.app.UiModeManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -27,6 +28,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.uditkaro.rax.connection.Alerts
@@ -101,8 +103,8 @@ class MainActivity : ComponentActivity() {
             val catalog = themes ?: return@setContent
             if (hosts == null) return@setContent
             val theme = activeTheme(s, catalog)
-            SystemBars(theme.dark)
-            // The splash screen and the window take their colours from the app's night mode.
+            WindowColors(theme.dark, theme.colors.page.toArgb())
+            // The splash screen takes its colours from the app's night mode.
             LaunchedEffect(s.appearance) {
                 if (Build.VERSION.SDK_INT < 31) return@LaunchedEffect
                 getSystemService(UiModeManager::class.java).setApplicationNightMode(
@@ -195,15 +197,18 @@ class MainActivity : ComponentActivity() {
     private fun notificationSettings(): Intent =
         Intent(SystemSettings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(SystemSettings.EXTRA_APP_PACKAGE, packageName)
 
+    /** Gives the window the theme's page colour, and the system bars icons that show on it. */
     @Composable
-    private fun SystemBars(dark: Boolean) {
+    private fun WindowColors(dark: Boolean, page: Int) {
         DisposableEffect(dark) {
-            val style = if (dark) {
-                SystemBarStyle.dark(Color.TRANSPARENT)
-            } else {
-                SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
-            }
+            // An automatic style keeps the navigation bar transparent and lets Android draw its
+            // contrast scrim behind three-button navigation, but not behind the gesture handle.
+            val style = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark }
             enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+            onDispose {}
+        }
+        DisposableEffect(page) {
+            window.setBackgroundDrawable(ColorDrawable(page))
             onDispose {}
         }
     }

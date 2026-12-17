@@ -25,7 +25,9 @@ import de.uditkaro.rax.ui.home.TabRow
 import de.uditkaro.rax.ui.home.appName
 import de.uditkaro.rax.ui.home.hostLink
 import de.uditkaro.rax.ui.home.shortPath
+import de.uditkaro.rax.ui.home.tabPane
 import de.uditkaro.rax.ui.home.tabRow
+import de.uditkaro.rax.ui.home.waitingPane
 import de.uditkaro.rax.ui.showActionFailed
 import io.github.xchacha20_poly1305.libghostty.GhosttyTerminalSession
 import java.io.File
@@ -87,6 +89,8 @@ data class PaneHeader(
     val title: String,
     val subtitle: String,
     val panes: List<PaneChip>,
+    /** A program in another tab of the session waits for the user. */
+    val otherTabWaiting: Boolean = false,
 )
 
 /**
@@ -159,6 +163,8 @@ class TerminalViewModel(
     private var input: PaneInput? = null
     @Volatile private var theme: PaneTheme? = null
     private var visible = true
+    /** Stands for this screen in [onScreen]. */
+    private val screenToken = Any()
 
     /** Ends the stream once the screen has been out of sight for [HIDDEN_STREAM_MS]. */
     private var pauseJob: Job? = null
@@ -182,7 +188,7 @@ class TerminalViewModel(
     private var syncing = false
 
     init {
-        val initial = blockId ?: host.value?.session(sessionId)?.view?.tabs?.firstOrNull { it.id == windowId }?.primaryBlockId
+        val initial = blockId ?: window(host.value, windowId)?.let { tabPane(it, host.value?.blocks.orEmpty()) }
         if (live == null) {
             _status.value = PaneStatus.Unavailable
         } else if (initial != null) {
@@ -192,8 +198,8 @@ class TerminalViewModel(
             viewModelScope.launch {
                 live.rex.state.collect { st ->
                     if (_target.value != null) return@collect
-                    val window = st.session(sessionId)?.view?.tabs?.firstOrNull { it.id == windowId } ?: return@collect
-                    window.primaryBlockId?.let { show(PaneTarget(windowId, it)) }
+                    val window = window(st, windowId) ?: return@collect
+                    tabPane(window, st.blocks)?.let { show(PaneTarget(windowId, it)) }
                 }
             }
         }
@@ -287,10 +293,13 @@ class TerminalViewModel(
         val session = st?.session(sessionId)
         val sessionName = session?.info?.label.orEmpty()
         val window = window(st, target?.windowId)
-        if (window == null && target != null) {
-            lastTabHeader?.takeIf { it.first == target.windowId }?.let { (_, last) -> return last.copy(tab = null, panes = emptyList()) }
-        }
         val blocks = st?.blocks.orEmpty()
+        val otherTabWaiting = session?.view?.tabs.orEmpty().any { it.id != target?.windowId && waitingPane(it, blocks) != null }
+        if (window == null && target != null) {
+            lastTabHeader?.takeIf { it.first == target.windowId }?.let { (_, last) ->
+                return last.copy(tab = null, panes = emptyList(), otherTabWaiting = otherTabWaiting)
+            }
+        }
         val facts = target?.blockId?.let { blocks[it] }
         val tab = window?.let { tabRow(getApplication<Application>().resources, hostId, sessionId, sessionName, it, 0, blocks, target?.blockId) }
         val chips = window?.blocks.orEmpty().filter { it.isTerminal && it.id != null }.map { block ->
@@ -310,6 +319,7 @@ class TerminalViewModel(
             subtitle = listOfNotNull(session?.info?.label?.takeIf { tab != null }, shortPath(facts?.cwd, facts?.process?.home))
                 .joinToString("  ·  "),
             panes = distinctChips(chips, chips.map { blocks[it.id]?.cwd?.trimEnd('/')?.substringAfterLast('/')?.ifEmpty { null } }),
+            otherTabWaiting = otherTabWaiting,
         )
         if (tab != null && target != null) lastTabHeader = target.windowId to header
         return header
@@ -337,6 +347,7 @@ class TerminalViewModel(
             old.close()
         }
         _target.value = target
+        reportOnScreen()
         _status.value = PaneStatus.Opening
         loaded.value = 0
         stalled.value = false
@@ -458,8 +469,16 @@ class TerminalViewModel(
         repliesToProgram = false,
     )
 
+    /** The screen shows the pane, or its last screen while it reconnects, and not a message over it. */
+    private val takesInput: Boolean
+        get() = view.value.let { it == PaneView.Live || it == PaneView.Reconnecting }
+
     private fun transport(target: PaneTarget, paneInput: PaneInput) = object : GhosttyTerminalSession.Transport {
-        override fun sendInput(data: ByteArray) = paneInput.send(data)
+        // Under a message the last screen still scrolls, and a tap or scroll there must not reach a program that
+        // reads the mouse.
+        override fun sendInput(data: ByteArray) {
+            if (takesInput) paneInput.send(data)
+        }
 
         override fun sendResize(columns: Int, rows: Int, widthPixels: Int, heightPixels: Int) {
             val cellWidth = widthPixels / columns.coerceAtLeast(1)
@@ -500,9 +519,9 @@ class TerminalViewModel(
         }
     }
 
-    /** Shows [blockId] of tab [windowId], or the tab's main pane. */
+    /** Shows [blockId] of tab [windowId], or the pane that [tabPane] picks. */
     fun showTab(windowId: String, blockId: String?) {
-        val block = blockId ?: window(host.value, windowId)?.primaryBlockId ?: return
+        val block = blockId ?: window(host.value, windowId)?.let { tabPane(it, host.value?.blocks.orEmpty()) } ?: return
         show(PaneTarget(windowId, block))
     }
 
@@ -597,6 +616,7 @@ class TerminalViewModel(
 
     fun onVisible() {
         visible = true
+        reportOnScreen()
         pauseJob?.cancel()
         pauseJob = null
         val target = _target.value ?: return
@@ -610,6 +630,7 @@ class TerminalViewModel(
 
     fun onHidden() {
         visible = false
+        reportOnScreen()
         want(null)
         // Output that nobody sees costs data and battery. Alerts need only the control connection.
         pauseJob?.cancel()
@@ -688,7 +709,21 @@ class TerminalViewModel(
 
     private fun RexHost.connectedClientId(): String? = (client.state.value as? RexClient.State.Connected)?.welcome?.clientId
 
+    /** Tells the alerts which pane the user looks at, so they can notify about the others. Main thread only. */
+    private fun reportOnScreen() {
+        val pane = _target.value?.blockId?.takeIf { visible }
+        if (pane != null) {
+            onScreen = screenToken
+            graph.paneOnScreen(hostId, pane)
+        } else if (onScreen === screenToken) {
+            onScreen = null
+            graph.paneOnScreen(null, null)
+        }
+    }
+
     override fun onCleared() {
+        visible = false
+        reportOnScreen()
         want(null)
         streamJob?.cancel()
         input?.close()
@@ -705,6 +740,12 @@ class TerminalViewModel(
          * a screen opens.
          */
         @Volatile var grid: Grid? = null
+
+        /**
+         * The screen that last told the alerts its pane. A screen that leaves can go after the next one has shown
+         * its pane, and then it must not clear that.
+         */
+        var onScreen: Any? = null
 
         /** A little longer than Rex keeps a dropped client. */
         const val RESUME_WINDOW_MS = 90_000L

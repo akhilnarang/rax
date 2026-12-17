@@ -216,12 +216,12 @@ private fun HostHeader(card: HostCard, actions: HomeActions, creating: Boolean) 
                     IconAction(R.drawable.ic_more_horiz, stringResource(R.string.host_menu, card.host.name), { menu = true }, tint = c.textSecondary)
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    if (card.link is Link.Online) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.session_new)) },
-                            onClick = { menu = false; actions.newSession(card.host) },
-                        )
-                    }
+                    // The menu holds the same items in every state, and a host that is not online has this one turned off.
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.session_new)) },
+                        onClick = { menu = false; actions.newSession(card.host) },
+                        enabled = card.link is Link.Online,
+                    )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.host_edit)) },
                         onClick = { menu = false; actions.editHost(card.host) },

@@ -127,6 +127,86 @@ class GhosttyRenderStateTest {
     }
 
     @Test
+    fun outputBelowAViewportInTheScrollbackOnlyMovesTheScrollbar() {
+        repeat(20) { write("line $it\r\n") }
+        val state = GhosttyRenderState()
+        update(state)
+        session.withTerminal { it.scroll(-10) }
+        assertTrue(update(state), "the viewport moved")
+        val before = state.scrollbar
+        write("more\r\n")
+        assertFalse(update(state), "no row in the viewport changed")
+        assertTrue(state.scrollbar.total > before.total)
+        assertEquals(before.offset, state.scrollbar.offset)
+    }
+
+    @Test
+    fun readsTheRowsAroundTheViewport() {
+        // 21 rows: "line 0" to "line 19" and the empty row the cursor is on.
+        repeat(20) { write("line $it\r\n") }
+        val state = GhosttyRenderState()
+        update(state)
+        assertEquals(-1 until 5, state.readRows, "nothing below the bottom of the screen")
+        assertEquals("line 15", state.text(-1))
+        assertEquals("line 16", state.text(0))
+
+        session.withTerminal { it.scroll(-5) }
+        assertTrue(update(state))
+        assertEquals(-1..5, state.readRows)
+        assertEquals("line 10", state.text(-1))
+        assertEquals("line 11", state.text(0))
+        assertEquals("line 16", state.text(5))
+
+        session.withTerminal { it.scroll(-100) }
+        assertTrue(update(state))
+        assertEquals(0..5, state.readRows, "nothing above the top of the scrollback")
+        assertEquals("line 0", state.text(0))
+        assertEquals("line 5", state.text(5))
+    }
+
+    @Test
+    fun cursorOnTheRowBelowTheViewport() {
+        repeat(10) { write("line $it\r\n") }
+        write("$ ")
+        val state = GhosttyRenderState()
+        update(state)
+        assertEquals(4, state.cursorRow)
+        session.withTerminal { it.scroll(-1) }
+        update(state)
+        assertEquals(5, state.cursorRow)
+        assertEquals(2, state.cursorColumn)
+        session.withTerminal { it.scroll(-1) }
+        update(state)
+        assertEquals(-1, state.cursorRow)
+        assertEquals(-1, state.cursorColumn)
+    }
+
+    @Test
+    fun selectsOnTheRowsAroundTheViewport() {
+        repeat(20) { write("line $it\r\n") }
+        val state = GhosttyRenderState()
+        session.withTerminal { it.scroll(-5) }
+        update(state)
+        session.withTerminal { assertTrue(it.selectWord(0, -1)) }
+        update(state)
+        assertEquals(0..3, state.selection(-1))
+        assertNull(state.selection(0))
+        session.withTerminal { assertTrue(it.select(0, 0, 3, 5)) }
+        update(state)
+        assertEquals(0..19, state.selection(0))
+        assertEquals(0..3, state.selection(5))
+        assertEquals(
+            listOf(0, 0, 3, 5),
+            session.withTerminal { it.selectionBounds()?.toList() },
+        )
+        // Past the top of the scrollback there is no row to select.
+        session.withTerminal {
+            it.scroll(-100)
+            assertFalse(it.selectWord(0, -1))
+        }
+    }
+
+    @Test
     fun largeScreenGrowsTheBuffer() {
         val big = GhosttyTerminalSession(GhosttyTerminalSession.Options(columns = 300, rows = 100))
         try {

@@ -22,6 +22,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
@@ -37,7 +38,6 @@ fun RenameDialog(title: String, current: String, onRename: (String) -> Unit, onD
     val c = Rax.colors
     var value by remember { mutableStateOf(TextFieldValue(current, TextRange(0, current.length))) }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
     val done = {
         onDismiss()
         if (value.text.trim() != current) onRename(value.text.trim())
@@ -46,6 +46,9 @@ fun RenameDialog(title: String, current: String, onRename: (String) -> Unit, onD
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
+            // Android shows the keyboard only for a window that has focus, and the dialog's window gets it a moment after it opens.
+            val windowFocused = LocalWindowInfo.current.isWindowFocused
+            LaunchedEffect(windowFocused) { if (windowFocused) focus.requestFocus() }
             BasicTextField(
                 value = value,
                 onValueChange = { value = it },
@@ -71,18 +74,28 @@ fun RenameDialog(title: String, current: String, onRename: (String) -> Unit, onD
     )
 }
 
-/** Confirms an action that cannot be undone. [action] names it on the button, in the danger colour. */
+/**
+ * Confirms an action that cannot be undone. [action] names it on the button, in the danger colour,
+ * and [dismiss] names the button that keeps things as they are.
+ */
 @Composable
-fun ConfirmDialog(title: String, body: String, action: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+fun ConfirmDialog(
+    title: String,
+    body: String?,
+    action: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    dismiss: String = stringResource(R.string.cancel),
+) {
     val c = Rax.colors
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
-        text = { Text(body) },
+        text = if (body != null) { { Text(body) } } else null,
         confirmButton = {
             TextButton(onClick = { onDismiss(); onConfirm() }) { Text(action, color = c.danger) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel), color = c.textSecondary) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(dismiss, color = c.textSecondary) } },
         containerColor = c.sheet,
         titleContentColor = c.text,
         textContentColor = c.textSecondary,

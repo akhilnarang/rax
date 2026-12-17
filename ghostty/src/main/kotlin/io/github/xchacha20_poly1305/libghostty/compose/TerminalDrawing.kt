@@ -27,13 +27,12 @@ internal object SelectionHandles {
     val hitSlop = 24.dp
 
     /**
-     * The points the handles' stems touch: the bottom corners of the first and the last selected cell. The handle of
-     * a cell outside the viewport is null.
+     * The points the handles' stems touch: the bottom corners of the first and the last selected cell, with the grid's
+     * top left corner at [origin]. The handle of a cell outside the viewport is null.
      */
-    fun anchors(controller: TerminalController): Pair<Offset?, Offset?> {
+    fun anchors(controller: TerminalController, origin: Offset = controller.gridOrigin): Pair<Offset?, Offset?> {
         val glyphs = controller.glyphs ?: return null to null
         val (first, last) = controller.selectionEnds ?: return null to null
-        val origin = controller.gridOrigin
         val rows = 0 until controller.render.rows
         val start = if (first.row in rows) {
             origin + Offset(first.column * glyphs.cellWidth, (first.row + 1f) * glyphs.cellHeight)
@@ -49,11 +48,23 @@ internal object SelectionHandles {
     }
 }
 
-/** The grid: cell backgrounds, images and text. */
+/**
+ * The terminal's default background over the whole view. Until the first frame reads the session, nothing is drawn,
+ * so the app's background shows.
+ */
+internal fun DrawScope.drawTerminalBackground(controller: TerminalController) {
+    val render = controller.render
+    if (render.columns == 0 || render.rows == 0) return
+    drawRect(Color(render.defaultBackground))
+}
+
+/**
+ * The grid: cell backgrounds, images and text, drawn in a layer moved down by [TerminalController.gridTop], with the
+ * rows read around the viewport, which show while the grid is part of a row away from its resting place.
+ */
 internal fun DrawScope.drawTerminal(controller: TerminalController) {
     val glyphs = controller.glyphs ?: return
     val render = controller.render
-    drawRect(Color(render.defaultBackground))
     if (render.columns == 0 || render.rows == 0) return
 
     val cellWidth = glyphs.cellWidth
@@ -70,7 +81,8 @@ internal fun DrawScope.drawTerminal(controller: TerminalController) {
 
 /**
  * What goes over the grid: the cursor, input method composition, the password padlock and the selection handles.
- * It is drawn apart from the grid, so a cursor blink does not draw every cell again.
+ * It is drawn apart from the grid, so a cursor blink does not draw every cell again, in a layer moved down by
+ * [TerminalController.gridTop] like the grid.
  */
 internal fun DrawScope.drawTerminalOverlay(controller: TerminalController, handleColor: Color) {
     val glyphs = controller.glyphs ?: return
@@ -89,34 +101,42 @@ internal fun DrawScope.drawTerminalOverlay(controller: TerminalController, handl
     }
 }
 
-/** Draws [block] magnified by the pinch in progress, if there is one. */
+/**
+ * Draws [block] magnified by the pinch in progress, if there is one, clipped to the view. The pivot and the clip are
+ * in view coordinates, so they are moved up by the layer's offset.
+ */
 private inline fun DrawScope.pinchScaled(controller: TerminalController, block: DrawScope.() -> Unit) {
     val factor = controller.pinchScale
     if (factor == 1f) {
         block()
     } else {
-        clipRect {
-            scale(factor, controller.pinchPivot) { block() }
+        val layerTop = controller.gridTop
+        clipRect(top = -layerTop, bottom = size.height - layerTop) {
+            scale(factor, controller.pinchPivot - Offset(0f, layerTop)) { block() }
         }
     }
 }
 
-/** Draws [block] with the grid's top left corner at the origin, clipped to the grid. */
+/** Draws [block] with the grid's top left corner at the origin, clipped to the rows that render read. */
 private inline fun DrawScope.inGrid(
     controller: TerminalController,
     cellWidth: Float,
     cellHeight: Float,
     block: DrawScope.() -> Unit,
 ) {
-    val render = controller.render
-    val origin = controller.gridOrigin
-    translate(origin.x, origin.y) {
-        clipRect(right = render.columns * cellWidth, bottom = render.rows * cellHeight, block = block)
+    val rows = controller.render.readRows
+    translate(left = controller.gridLeft) {
+        clipRect(
+            top = rows.first * cellHeight,
+            right = controller.render.columns * cellWidth,
+            bottom = (rows.last + 1) * cellHeight,
+            block = block,
+        )
     }
 }
 
 private fun DrawScope.drawBackgrounds(render: GhosttyRenderState, cellWidth: Float, cellHeight: Float) {
-    for (row in 0 until render.rows) {
+    for (row in render.readRows) {
         val top = row * cellHeight
         var col = 0
         while (col < render.columns) {
@@ -134,7 +154,7 @@ private fun DrawScope.drawBackgrounds(render: GhosttyRenderState, cellWidth: Flo
 private fun DrawScope.drawText(render: GhosttyRenderState, glyphs: GlyphPainter, cellWidth: Float, cellHeight: Float) {
     val thickness = underlineThickness()
     drawIntoCanvas { canvas ->
-        for (row in 0 until render.rows) {
+        for (row in render.readRows) {
             val top = row * cellHeight
             val chars = render.rowText(row)
             for (col in 0 until render.columns) {
@@ -143,9 +163,10 @@ private fun DrawScope.drawText(render: GhosttyRenderState, glyphs: GlyphPainter,
                 if (flags and (GhosttyCellFlags.SPACER or GhosttyCellFlags.INVISIBLE) != 0) continue
                 val color = textColor(render.foreground(col, row), flags)
                 val x = col * cellWidth
-                if (length > 0) {
+                val offset = render.textOffset(col, row)
+                if (length > 1 || (length == 1 && chars[offset] != ' ')) {
                     glyphs.draw(
-                        canvas, chars, render.textOffset(col, row), length, x, top + glyphs.baseline, color,
+                        canvas, chars, offset, length, x, top + glyphs.baseline, color,
                         bold = flags and GhosttyCellFlags.BOLD != 0,
                         italic = flags and GhosttyCellFlags.ITALIC != 0,
                     )
@@ -245,7 +266,7 @@ private fun DrawScope.drawCursor(
     cellHeight: Float
 ) {
     if (!render.cursorVisible || render.cursorColumn < 0 || render.cursorRow < 0) return
-    if (render.cursorRow >= render.rows || render.cursorColumn >= render.columns) return
+    if (render.cursorRow !in render.readRows || render.cursorColumn >= render.columns) return
     var col = render.cursorColumn
     val row = render.cursorRow
     // A cursor on the spacer of a wide character covers the character.
@@ -352,7 +373,7 @@ private fun DrawScope.drawPasswordIndicator(render: GhosttyRenderState, cellWidt
 }
 
 private fun DrawScope.drawSelectionHandles(controller: TerminalController, color: Color) {
-    val (start, end) = SelectionHandles.anchors(controller)
+    val (start, end) = SelectionHandles.anchors(controller, Offset(controller.gridLeft, 0f))
     val radius = SelectionHandles.radius.toPx()
     // Teardrops pointing at the anchor: the start handle hangs to the left of it, the end handle to the right.
     if (start != null) {

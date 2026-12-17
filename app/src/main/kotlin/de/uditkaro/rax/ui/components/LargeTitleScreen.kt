@@ -3,6 +3,7 @@ package de.uditkaro.rax.ui.components
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,7 +22,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
@@ -42,6 +45,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import de.uditkaro.rax.R
@@ -49,6 +53,9 @@ import de.uditkaro.rax.theme.Rax
 import de.uditkaro.rax.theme.RaxType
 
 private val BarHeight = 56.dp
+
+/** The widest the content gets, so rows and lines stay easy to read on a tablet or a phone on its side. */
+private val MaxContentWidth = 640.dp
 
 /**
  * A screen with a large title that scrolls away under a top bar, which then shows the title small.
@@ -88,25 +95,30 @@ fun LargeTitleScreen(
                 24.dp
             }
             val list = @Composable {
-                LazyColumn(
-                    Modifier.fillMaxSize().windowInsetsPadding(sides),
-                    state = state,
-                    contentPadding = PaddingValues(top = top, bottom = bottom),
-                ) {
-                    item(key = "large-title", contentType = "large-title") {
-                        Text(
-                            title,
-                            Modifier
-                                .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 4.dp)
-                                .graphicsLayer { alpha = 1f - barAlpha }
-                                .semantics { heading() },
-                            style = RaxType.largeTitle,
-                            color = c.text,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                // The list scrolls from anywhere across the screen, while its rows keep to the
+                // centre of a wide one.
+                BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(sides)) {
+                    val margin = ((maxWidth - MaxContentWidth) / 2).coerceAtLeast(0.dp)
+                    LazyColumn(
+                        Modifier.fillMaxSize(),
+                        state = state,
+                        contentPadding = PaddingValues(start = margin, top = top, end = margin, bottom = bottom),
+                    ) {
+                        item(key = "large-title", contentType = "large-title") {
+                            Text(
+                                title,
+                                Modifier
+                                    .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 4.dp)
+                                    .graphicsLayer { alpha = 1f - barAlpha }
+                                    .semantics { heading() },
+                                style = RaxType.largeTitle,
+                                color = c.text,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        content()
                     }
-                    content()
                 }
             }
             if (onRefresh == null) {
@@ -165,6 +177,8 @@ fun LargeTitleScreen(
                     .fillMaxWidth()
                     .windowInsetsPadding(WindowInsets.navigationBars)
                     .windowInsetsPadding(sides)
+                    .wrapContentWidth()
+                    .widthIn(max = MaxContentWidth)
                     .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
             ) { bottomBar() }
         }

@@ -1,9 +1,7 @@
 package de.uditkaro.rax.ui.components
 
 import androidx.annotation.DrawableRes
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -141,13 +139,11 @@ fun Hairline(modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().height(onePixel).background(Rax.colors.stroke))
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun RowBase(
     onClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
     role: Role = Role.Button,
-    onLongClick: (() -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(horizontal = Metrics.rowPadding, vertical = 14.dp),
     content: @Composable RowScope.() -> Unit,
 ) {
@@ -155,14 +151,7 @@ fun RowBase(
         modifier
             .fillMaxWidth()
             .heightIn(min = Metrics.rowHeight)
-            .then(
-                when {
-                    onClick != null && onLongClick != null ->
-                        Modifier.combinedClickable(role = role, onLongClick = onLongClick, onClick = onClick)
-                    onClick != null -> Modifier.clickable(role = role, onClick = onClick)
-                    else -> Modifier
-                },
-            )
+            .then(if (onClick != null) Modifier.clickable(role = role, onClick = onClick) else Modifier)
             .padding(contentPadding),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -249,14 +238,12 @@ fun CheckRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     titleStyle: TextStyle = RaxType.body,
-    onLongClick: (() -> Unit)? = null,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
     RowBase(
         onClick,
         modifier.semantics { this.selected = selected },
         role = Role.RadioButton,
-        onLongClick = onLongClick,
     ) {
         Text(title, Modifier.weight(1f), style = titleStyle, color = Rax.colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
         trailing()

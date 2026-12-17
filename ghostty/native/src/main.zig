@@ -367,7 +367,7 @@ const natives = struct {
 
     pub fn nativeHyperlinkAt(env: *jni.Env, _: jni.Object, handle: i64, col: jni.Int, row: jni.Int) jni.ByteArray {
         const s = session(handle);
-        const pin = viewportPin(&s.terminal, col, row) orelse return null;
+        const pin = viewportRowPin(&s.terminal, col, row) orelse return null;
         const page = pin.node.page();
         const cell = pin.rowAndCell().cell;
         if (!cell.hyperlink) return null;
@@ -547,7 +547,7 @@ const natives = struct {
 
     pub fn nativeSelectWord(_: *jni.Env, _: jni.Object, handle: i64, col: jni.Int, row: jni.Int) jni.Boolean {
         const s = session(handle);
-        const pin = viewportPin(&s.terminal, col, row) orelse return 0;
+        const pin = viewportRowPin(&s.terminal, col, row) orelse return 0;
         return boolean(installSelection(s, s.terminal.screens.active.selectWord(
             pin,
             &vt.selection_codepoints.default_word_boundaries,
@@ -570,7 +570,7 @@ const natives = struct {
     ) jni.Boolean {
         const s = session(handle);
         const start = viewportRowPin(&s.terminal, anchor_col, anchor_row) orelse return 0;
-        const end = viewportPin(&s.terminal, col, row) orelse return 0;
+        const end = viewportRowPin(&s.terminal, col, row) orelse return 0;
         return boolean(installSelection(s, .init(start, end, false)));
     }
 

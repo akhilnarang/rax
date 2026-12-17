@@ -189,7 +189,6 @@ private fun FontRow(
             title = font.name,
             selected = selected,
             onClick = onClick,
-            onLongClick = if (onRemove != null) ({ menu = true }) else null,
             titleStyle = RaxType.body.copy(fontFamily = family ?: RaxType.body.fontFamily, fontSize = 16.sp),
             trailing = {
                 if (onRemove != null) {

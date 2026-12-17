@@ -59,8 +59,10 @@ isolated server and look at it in each font.
   palette Rex generates for that theme, and Rex's interface colours (its CSS variables), all in
   sRGB. Run the script again after a Rex update that changes themes.
 - The app's own colours (`RaxColors`) come from the same theme, so Rax looks like Rex's windows,
-  and light or dark follows the theme. The link colour switches to a readable colour when the
-  theme's accent has less than 4.5:1 contrast on its surface.
+  and light or dark follows the theme. The link, warning and danger colours switch to a readable
+  colour when the theme's own has less than 4.5:1 contrast on a card, the page or a menu
+  (`readableOn` in `RexThemes.kt`). Sheets and dialogs use the page's colour, so cards stand out
+  from them as much as from the page. `ThemeCatalogTest` checks both for every bundled theme.
 - The themes are Superlogical's design. Shipping them needs Superlogical's permission.
 
 ## UI font

@@ -133,6 +133,21 @@ class HomeMappingTest {
         assertNull(noDate?.waitingSince)
     }
 
+    @Test
+    fun aTabOpensThePaneThatWaits() {
+        val window = WindowView(
+            id = "w",
+            focusedBlockId = "a",
+            layers = listOf(LayerView(blocks = listOf(BlockView(id = "a"), BlockView(id = "b")))),
+        )
+        val blocks = mapOf("a" to BlockFacts("s", statusRead = true), "b" to waitingFacts("s", since = null))
+        assertEquals("b", tabPane(window, blocks))
+        assertEquals("b", tabRow(r, "h", "s", "s", window, 0, blocks)?.paneId)
+        assertEquals(true, tabRow(r, "h", "s", "s", window, 0, blocks)?.waiting)
+        // Without a pane that waits, the tab opens its focused pane.
+        assertEquals("a", tabPane(window, mapOf("a" to BlockFacts("s", statusRead = true))))
+    }
+
     private val lan = Host(id = "a", name = "A", address = "192.168.1.20")
 
     private fun linkWith(state: RexClient.State) = hostLink(r, lan, HostState(link = state), access)

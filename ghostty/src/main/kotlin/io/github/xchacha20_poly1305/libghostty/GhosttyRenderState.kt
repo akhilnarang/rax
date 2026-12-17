@@ -7,6 +7,10 @@ import java.nio.ByteOrder
  * What a renderer draws: the viewport grid, cursor and images of a terminal. [update] applies the rows the
  * terminal changed since the last update, so the state is meant to live as long as the renderer.
  *
+ * Besides the viewport, the state has the row above it (row -1) and the row below it (row [rows]) when they exist
+ * ([rowsAbove], [rowsBelow]), so the grid can be drawn part of a row away from its resting place, the way it moves
+ * while it scrolls by pixels. Row accessors take any row in [readRows].
+ *
  * Cell colors are final ARGB values: defaults, inverse video and the selection are already applied.
  */
 public class GhosttyRenderState {
@@ -14,8 +18,24 @@ public class GhosttyRenderState {
     public var columns: Int = 0
         private set
 
+    /** The rows of the viewport. */
     public var rows: Int = 0
         private set
+
+    /** 1 when the state has the row above the viewport, row -1; 0 at the top of the scrollback. */
+    public var rowsAbove: Int = 0
+        private set
+
+    /**
+     * 1 when the state has the row below the viewport, row [rows]; 0 while the viewport shows the bottom of the
+     * screen.
+     */
+    public var rowsBelow: Int = 0
+        private set
+
+    /** The rows the last update read: the viewport and the rows around it that exist. */
+    public val readRows: IntRange
+        get() = -rowsAbove until rows + rowsBelow
 
     public var defaultForeground: Int = 0xFFFFFFFF.toInt()
         private set
@@ -23,10 +43,14 @@ public class GhosttyRenderState {
     public var defaultBackground: Int = 0xFF000000.toInt()
         private set
 
-    /** Cursor column, or -1 when the cursor is outside the viewport. */
+    /** Cursor column, or -1 when the cursor is outside [readRows]. */
     public var cursorColumn: Int = -1
         private set
 
+    /**
+     * Cursor row: in the viewport, or [rows] on the row below it; -1 when the cursor is outside [readRows]. It is never
+     * on the row above the viewport, which is always scrollback.
+     */
     public var cursorRow: Int = -1
         private set
 
@@ -69,35 +93,41 @@ public class GhosttyRenderState {
     private var rowSelectionEnd = IntArray(0)
     private var rowContinues = BooleanArray(0)
 
-    public fun foreground(column: Int, row: Int): Int = foreground[row * columns + column]
+    /** Where a row's data is in the arrays, which hold [OVERSCAN_ROWS] more rows on either side of the viewport. */
+    private fun slot(row: Int): Int = row + OVERSCAN_ROWS
 
-    public fun background(column: Int, row: Int): Int = background[row * columns + column]
+    private fun cell(column: Int, row: Int): Int = slot(row) * columns + column
+
+    public fun foreground(column: Int, row: Int): Int = foreground[cell(column, row)]
+
+    public fun background(column: Int, row: Int): Int = background[cell(column, row)]
 
     /** [GhosttyCellFlags] bits of a cell. */
-    public fun flags(column: Int, row: Int): Int = flags[row * columns + column] and FLAGS_MASK
+    public fun flags(column: Int, row: Int): Int = flags[cell(column, row)] and FLAGS_MASK
 
     /** The underline style of a cell, one of the `GhosttyCellFlags.UNDERLINE_*` values. */
-    public fun underline(column: Int, row: Int): Int = flags[row * columns + column] ushr UNDERLINE_SHIFT
+    public fun underline(column: Int, row: Int): Int = flags[cell(column, row)] ushr UNDERLINE_SHIFT
 
     /** The UTF-16 text of a row; each cell's text is at [textOffset] with [textLength] chars. */
-    public fun rowText(row: Int): CharArray = rowChars[row]
+    public fun rowText(row: Int): CharArray = rowChars[slot(row)]
 
-    public fun textOffset(column: Int, row: Int): Int = textOffset[row * columns + column]
+    public fun textOffset(column: Int, row: Int): Int = textOffset[cell(column, row)]
 
-    public fun textLength(column: Int, row: Int): Int = textLength[row * columns + column]
+    public fun textLength(column: Int, row: Int): Int = textLength[cell(column, row)]
 
     /** Whether [row] continues the row above it, which the terminal soft-wrapped into it. */
-    public fun continuesRow(row: Int): Boolean = rowContinues[row]
+    public fun continuesRow(row: Int): Boolean = rowContinues[slot(row)]
 
     /** The selected columns of a row, both included. */
     public fun selection(row: Int): IntRange? {
-        val start = rowSelectionStart[row]
-        return if (start < 0) null else start..rowSelectionEnd[row]
+        val start = rowSelectionStart[slot(row)]
+        return if (start < 0) null else start..rowSelectionEnd[slot(row)]
     }
 
     /**
      * Reads the terminal's changes. [selectionBackground] and [selectionForeground] color selected cells; without
-     * them selection inverts the cell colors. Returns false when nothing changed.
+     * them selection inverts the cell colors. Returns false when nothing to draw changed: new output below a viewport
+     * in the scrollback, for example, only updates [scrollbar].
      */
     public fun update(
         terminal: GhosttyTerminal,
@@ -117,12 +147,10 @@ public class GhosttyRenderState {
             // The rows that did not fit stay dirty in the terminal; read them into a larger buffer.
             buffer = allocate(maxOf(buffer.capacity() * 2, requiredCapacity()))
         }
-        val newScrollbar = terminal.scrollbar
-        val scrolled = newScrollbar != scrollbar
-        scrollbar = newScrollbar
+        scrollbar = terminal.scrollbar
         val placementsDirty = kittyPlacementsDirty
         kittyPlacementsDirty = false
-        val imagesChanged = if (changed || scrolled || placementsDirty) {
+        val imagesChanged = if (changed || placementsDirty) {
             val placements = readKittyPlacements(terminal)
             val placementsChanged = placements != kittyPlacements
             kittyPlacements = placements
@@ -130,14 +158,14 @@ public class GhosttyRenderState {
         } else {
             false
         }
-        return changed || scrolled || imagesChanged
+        return changed || imagesChanged
     }
 
     private fun allocate(capacity: Int): ByteBuffer = ByteBuffer.allocateDirect(capacity).order(ByteOrder.LITTLE_ENDIAN)
 
     private fun requiredCapacity(): Int {
         val cols = buffer.getInt(COLUMNS_OFFSET).coerceAtLeast(columns)
-        val rows = buffer.getInt(ROWS_OFFSET).coerceAtLeast(rows)
+        val rows = buffer.getInt(ROWS_OFFSET).coerceAtLeast(rows) + 2 * OVERSCAN_ROWS
         return HEADER_BYTES + rows * (ROW_HEADER_BYTES + cols * (CELL_RECORD_BYTES + TEXT_UNITS_PER_CELL * 2) + 4)
     }
 
@@ -164,6 +192,8 @@ public class GhosttyRenderState {
         val newCursorColor = buffer.int.takeIf { it != 0 }
         buffer.int
         val newPasswordInput = buffer.int != 0
+        val newRowsAbove = buffer.int
+        val newRowsBelow = buffer.int
 
         val changed = dirty and RENDER_DIRTY_MASK != DIRTY_FALSE
                 || newCursorColumn != cursorColumn
@@ -173,7 +203,11 @@ public class GhosttyRenderState {
                 || newCursorBlinking != cursorBlinking
                 || newCursorColor != cursorColor
                 || newPasswordInput != passwordInput
+                || newRowsAbove != rowsAbove
+                || newRowsBelow != rowsBelow
         resize(snapshotColumns, snapshotRows)
+        rowsAbove = newRowsAbove
+        rowsBelow = newRowsBelow
         defaultBackground = newBackground
         defaultForeground = newForeground
         cursorColumn = newCursorColumn
@@ -191,16 +225,17 @@ public class GhosttyRenderState {
         if (newColumns == columns && newRows == rows) return
         columns = newColumns
         rows = newRows
-        val cells = newColumns * newRows
+        val slots = newRows + 2 * OVERSCAN_ROWS
+        val cells = newColumns * slots
         foreground = IntArray(cells)
         background = IntArray(cells)
         textOffset = IntArray(cells)
         textLength = IntArray(cells)
         flags = IntArray(cells)
-        rowChars = Array(newRows) { CharArray(0) }
-        rowSelectionStart = IntArray(newRows) { -1 }
-        rowSelectionEnd = IntArray(newRows) { -1 }
-        rowContinues = BooleanArray(newRows)
+        rowChars = Array(slots) { CharArray(0) }
+        rowSelectionStart = IntArray(slots) { -1 }
+        rowSelectionEnd = IntArray(slots) { -1 }
+        rowContinues = BooleanArray(slots)
     }
 
     private fun readRow(buffer: ByteBuffer, selectionBackground: Int?, selectionForeground: Int?) {
@@ -212,18 +247,19 @@ public class GhosttyRenderState {
         val cellsPosition = buffer.position()
         val textPosition = cellsPosition + columns * CELL_RECORD_BYTES
         val next = textPosition + textUnits * 2 + if (textUnits % 2 != 0) 2 else 0
-        if (row !in 0 until rows) {
+        if (row !in readRows) {
             buffer.position(next)
             return
         }
 
         buffer.position(textPosition)
-        if (rowChars[row].size < textUnits) rowChars[row] = CharArray(textUnits)
-        val chars = rowChars[row]
+        val slot = slot(row)
+        if (rowChars[slot].size < textUnits) rowChars[slot] = CharArray(textUnits)
+        val chars = rowChars[slot]
         for (i in 0 until textUnits) chars[i] = buffer.char
 
         buffer.position(cellsPosition)
-        val base = row * columns
+        val base = slot * columns
         for (col in 0 until columns) {
             var fg = buffer.int
             var bg = buffer.int
@@ -252,9 +288,9 @@ public class GhosttyRenderState {
             textLength[base + col] = length
             flags[base + col] = cellFlags or (underline shl UNDERLINE_SHIFT)
         }
-        rowSelectionStart[row] = selectionStart
-        rowSelectionEnd[row] = selectionEnd.coerceAtMost(columns - 1)
-        rowContinues[row] = rowFlags and ROW_CONTINUES != 0
+        rowSelectionStart[slot] = selectionStart
+        rowSelectionEnd[slot] = selectionEnd.coerceAtMost(columns - 1)
+        rowContinues[slot] = rowFlags and ROW_CONTINUES != 0
         buffer.position(next)
     }
 
@@ -281,8 +317,11 @@ public class GhosttyRenderState {
     }
 
     private companion object {
-        const val SNAPSHOT_VERSION = 3
-        const val HEADER_BYTES = 60
+        const val SNAPSHOT_VERSION = 4
+        const val HEADER_BYTES = 68
+
+        /** The rows the bridge reads above and below the viewport when they exist; `overscan_rows` in snapshot.zig. */
+        const val OVERSCAN_ROWS = 1
         const val ROW_HEADER_BYTES = 20
         const val ROW_CONTINUES = 1 shl 0
         const val CELL_RECORD_BYTES = 16
@@ -327,8 +366,8 @@ public object GhosttyCellFlags {
 /**
  * Where to draw part of a Kitty graphics image: the source rectangle of the image, in pixels, onto a
  * [width] x [height] pixel rectangle that starts [offsetX], [offsetY] pixels into the viewport cell at [column],
- * [row]. The row is negative when the image starts above the viewport. Placements with a negative [z] are drawn
- * below the text.
+ * [row]. The row is negative when the image starts above the viewport. A placement is listed when part of it is in
+ * [GhosttyRenderState.readRows]. Placements with a negative [z] are drawn below the text.
  */
 public data class GhosttyKittyPlacement(
     val imageId: Int,

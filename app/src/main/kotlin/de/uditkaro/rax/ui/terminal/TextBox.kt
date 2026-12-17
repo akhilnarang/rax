@@ -43,8 +43,8 @@ import io.github.xchacha20_poly1305.libghostty.compose.GhosttyTerminalState
 
 /**
  * A text field with the keyboard's usual help (autocorrect, suggestions, voice input, gesture
- * typing), which the terminal's own input turns off. Send pastes what was written into the pane
- * and presses Return. Images and other files the keyboard inserts go to [onFiles], with a
+ * typing), which the terminal's own input turns off. Send pastes what was written into the pane,
+ * then presses Return and clears the box. Images and other files the keyboard inserts go to [onFiles], with a
  * function that gives up the access to them once they have been read.
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -62,9 +62,16 @@ fun TextBox(
     LaunchedEffect(Unit) { focus.requestFocus() }
     val send = {
         val written = text.text.toString()
-        if (written.isNotEmpty()) terminal.pasteText(written)
-        terminal.press(TermKey.Enter)
-        text.clearText()
+        if (written.isEmpty()) {
+            terminal.press(TermKey.Enter)
+        } else {
+            // Return goes out after the paste, which can wait for the user to confirm it. If they cancel, the text
+            // stays in the box.
+            terminal.pasteText(written) {
+                terminal.press(TermKey.Enter)
+                text.clearText()
+            }
+        }
     }
     val files = remember(onFiles) {
         object : ReceiveContentListener {

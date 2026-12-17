@@ -394,9 +394,17 @@ private fun sshProblemText(r: Resources, problem: Problem.Ssh, host: Host, viaTa
 /** The longest detail from the computer that a problem line shows. */
 private const val DETAIL_MAX = 160
 
+/** The first pane of [window] whose program waits for the user, or null. */
+fun waitingPane(window: WindowView, blocks: Map<String, BlockFacts>): String? =
+    window.blocks.filter { it.isTerminal }.mapNotNull { it.id }.firstOrNull { blocks[it]?.waiting != null }
+
+/** The pane that opening [window] shows: the pane that waits, else the tab's main pane. */
+fun tabPane(window: WindowView, blocks: Map<String, BlockFacts>): String? =
+    waitingPane(window, blocks) ?: window.primaryBlockId
+
 /**
  * The row for one tab: what it is called, what it runs, and whether it waits for the user. It
- * describes [pane] when given, else the pane that waits, else the tab's main pane.
+ * describes [pane] when given, else the pane that [tabPane] picks.
  */
 fun tabRow(
     r: Resources,
@@ -409,9 +417,7 @@ fun tabRow(
     pane: String? = null,
 ): TabRow? {
     val windowId = window.id ?: return null
-    val panes = window.blocks.filter { it.isTerminal }.mapNotNull { it.id }
-    val waitingPane = panes.firstOrNull { blocks[it]?.waiting != null }
-    val paneId = pane ?: waitingPane ?: window.primaryBlockId
+    val paneId = pane ?: tabPane(window, blocks)
     val facts = paneId?.let { blocks[it] }
     val program = facts?.programName
     val kind = programKind(program, facts)

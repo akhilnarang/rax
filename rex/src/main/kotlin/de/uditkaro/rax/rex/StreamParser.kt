@@ -32,13 +32,17 @@ class StreamParser(nonce: Long) {
         for (k in 0 until prefix.size - 1) table[prefix[k].toInt() and 0xFF] = prefix.size - 1 - k
     }
     private var readingSnapshot = true
-    private var snap = ByteArray(0)
+    /**
+     * The stream's bytes until the snapshot ends, in blocks of [BLOCK] bytes, so taking in more
+     * never copies what came before. A snapshot can be as large as Rex's scrollback.
+     */
+    private val blocks = ArrayList<ByteArray>()
     private var snapLength = 0
     /** Offset of the next snapshot record header not yet read. */
     private var cursor = HEADER
     /** False once the snapshot's version or records turn out to be ones Rax cannot read. */
     private var framingKnown = true
-    /** The search for Rex's first message in [snap] goes on from this offset. */
+    /** The search for Rex's first message in the bytes so far goes on from this offset. */
     private var searched = 0
 
     private var matched = 0
@@ -50,20 +54,55 @@ class StreamParser(nonce: Long) {
     fun feed(bytes: ByteArray): List<StreamPart> {
         val parts = ArrayList<StreamPart>(2)
         if (readingSnapshot) {
-            val needed = snapLength + bytes.size
-            if (snap.size < needed) snap = snap.copyOf(maxOf(needed, minOf(snap.size * 2, MAX_SNAPSHOT), 64 * 1024))
-            bytes.copyInto(snap, snapLength)
-            snapLength = needed
+            append(bytes)
             val end = findEnd() ?: return parts
             readingSnapshot = false
             parts += StreamPart.Snapshot(end.snapshot)
-            scan(snap, end.output, snapLength, parts)
-            snap = ByteArray(0)
+            var i = end.output
+            while (i < snapLength) {
+                val at = i and (BLOCK - 1)
+                val n = minOf(BLOCK - at, snapLength - i)
+                scan(blocks[i ushr BLOCK_SHIFT], at, at + n, parts)
+                i += n
+            }
+            blocks.clear()
             snapLength = 0
         } else {
             scan(bytes, 0, bytes.size, parts)
         }
         return parts
+    }
+
+    private fun append(bytes: ByteArray) {
+        var from = 0
+        while (from < bytes.size) {
+            val at = snapLength and (BLOCK - 1)
+            if (at == 0) blocks += ByteArray(BLOCK)
+            val n = minOf(BLOCK - at, bytes.size - from)
+            bytes.copyInto(blocks.last(), at, from, from + n)
+            from += n
+            snapLength += n
+        }
+    }
+
+    private fun byteAt(i: Int): Byte = blocks[i ushr BLOCK_SHIFT][i and (BLOCK - 1)]
+
+    private fun u16(at: Int) = (byteAt(at).toInt() and 0xFF) or ((byteAt(at + 1).toInt() and 0xFF) shl 8)
+
+    private fun u32(at: Int): Long =
+        (byteAt(at).toLong() and 0xFF) or ((byteAt(at + 1).toLong() and 0xFF) shl 8) or
+            ((byteAt(at + 2).toLong() and 0xFF) shl 16) or ((byteAt(at + 3).toLong() and 0xFF) shl 24)
+
+    /** The bytes before [end], as one array. */
+    private fun firstBytes(end: Int): ByteArray {
+        val out = ByteArray(end)
+        var i = 0
+        while (i < end) {
+            val n = minOf(BLOCK, end - i)
+            blocks[i ushr BLOCK_SHIFT].copyInto(out, i, 0, n)
+            i += n
+        }
+        return out
     }
 
     private fun scan(bytes: ByteArray, from: Int, to: Int, parts: MutableList<StreamPart>) {
@@ -138,10 +177,10 @@ class StreamParser(nonce: Long) {
      */
     private fun findEnd(): End? {
         val head = minOf(snapLength, MAGIC.size)
-        for (k in 0 until head) if (snap[k] != MAGIC[k]) return End(null, 0)
+        for (k in 0 until head) if (byteAt(k) != MAGIC[k]) return End(null, 0)
         if (framingKnown) {
             val finish = walk()
-            if (finish == BAD) framingKnown = false else if (finish != null) return End(snap.copyOfRange(0, finish), finish)
+            if (finish == BAD) framingKnown = false else if (finish != null) return End(firstBytes(finish), finish)
         }
         val marker = findMarker()
         if (marker >= 0) return End(null, marker)
@@ -156,11 +195,11 @@ class StreamParser(nonce: Long) {
      */
     private fun walk(): Int? {
         if (snapLength < HEADER) return null
-        if (u16(snap, MAGIC.size) != VERSION) return BAD
+        if (u16(MAGIC.size) != VERSION) return BAD
         while (true) {
             if (snapLength < cursor + RECORD_HEADER) return null
-            val tag = u16(snap, cursor)
-            val next = cursor + RECORD_HEADER + u32(snap, cursor + 2)
+            val tag = u16(cursor)
+            val next = cursor + RECORD_HEADER + u32(cursor + 2)
             if (next > MAX_SNAPSHOT) return BAD
             if (snapLength < next) return null
             if (tag == FINISH) return next.toInt()
@@ -169,15 +208,15 @@ class StreamParser(nonce: Long) {
     }
 
     /**
-     * The offset of Rex's first message in [snap], or -1. A Horspool search: it reads the last byte of each window
+     * The offset of Rex's first message in the bytes so far, or -1. A Horspool search: it reads the last byte of each window
      * and moves on by up to the length of [prefix], so it reads a small part of a long snapshot.
      */
     private fun findMarker(): Int {
         val n = prefix.size
         var i = searched
         while (i <= snapLength - n) {
-            val last = snap[i + n - 1]
-            if (last == prefix[n - 1] && (0 until n - 1).all { snap[i + it] == prefix[it] }) return i
+            val last = byteAt(i + n - 1)
+            if (last == prefix[n - 1] && (0 until n - 1).all { byteAt(i + it) == prefix[it] }) return i
             i += skip[last.toInt() and 0xFF]
         }
         searched = i
@@ -214,11 +253,7 @@ class StreamParser(nonce: Long) {
         const val FINISH = 6
         const val MAX_SNAPSHOT = 128 * 1024 * 1024
         const val BAD = -1
-
-        fun u16(b: ByteArray, at: Int) = (b[at].toInt() and 0xFF) or ((b[at + 1].toInt() and 0xFF) shl 8)
-
-        fun u32(b: ByteArray, at: Int): Long =
-            (b[at].toLong() and 0xFF) or ((b[at + 1].toLong() and 0xFF) shl 8) or
-                ((b[at + 2].toLong() and 0xFF) shl 16) or ((b[at + 3].toLong() and 0xFF) shl 24)
+        const val BLOCK_SHIFT = 16
+        const val BLOCK = 1 shl BLOCK_SHIFT
     }
 }

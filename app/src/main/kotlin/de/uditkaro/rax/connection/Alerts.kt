@@ -27,9 +27,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Turns what Rex reports into notifications while Rax is out of sight: a program that waits for
- * the user, or a desktop notification a program sent. A waiting notification goes away by itself
- * once the program stops waiting.
+ * Turns what Rex reports into notifications while Rax is out of sight, or while the user looks at
+ * another pane: a program that starts to wait for the user, or a desktop notification a program
+ * sent. A waiting notification goes away by itself once the program stops waiting.
  */
 class Alerts(
     private val app: Application,
@@ -42,6 +42,12 @@ class Alerts(
 
     /** Notifications shown for waiting programs, by host ID, so they can be withdrawn. */
     private val shown = HashMap<String, MutableSet<String>>()
+
+    /** The pane on screen, as host ID and block ID. */
+    private var onScreen: Pair<String, String>? = null
+
+    /** Panes, as host ID and block ID, whose wait was not posted because Rax was in use. */
+    private val held = LinkedHashSet<Pair<String, String>>()
 
     init {
         manager.createNotificationChannels(
@@ -66,7 +72,7 @@ class Alerts(
         scope.launch {
             connections.hosts.filterNotNull().collect { hosts -> withContext(Dispatchers.Main) { forgetRemoved(hosts) } }
         }
-        // A program that began to wait while Rax was open got no notification, so leaving Rax posts it.
+        // A program that began to wait while Rax was in use and got no notification is posted when the user leaves Rax.
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStop(owner: LifecycleOwner) = postWaiting()
         })
@@ -76,19 +82,30 @@ class Alerts(
         }
     }
 
+    /** The pane the user is looking at, null when no pane is on screen. Call on the main thread. */
+    fun paneOnScreen(hostId: String?, blockId: String?) {
+        onScreen = if (hostId != null && blockId != null) hostId to blockId else null
+    }
+
     private fun postWaiting() {
-        for (live in connections.live.value.values) {
-            for ((blockId, facts) in live.rex.state.value.blocks) {
-                val record = facts.waiting ?: continue
-                if (blockId in shown[live.host.id].orEmpty()) continue
-                post(live.host, Alert.Waiting(facts.sessionId, blockId, record), silent = true)
-            }
+        val pending = held.toList()
+        held.clear()
+        for ((hostId, blockId) in pending) {
+            if (blockId in shown[hostId].orEmpty()) continue
+            val live = connections.get(hostId) ?: continue
+            val facts = live.rex.state.value.blocks[blockId] ?: continue
+            val record = facts.waiting ?: continue
+            post(live.host, Alert.Waiting(facts.sessionId, blockId, record), silent = true)
         }
     }
 
     private fun post(host: Host, alert: Alert, silent: Boolean = false) {
         if (enabled.value != true) return
-        if (ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+        val inUse = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        if (!postsNow(inUse, onScreen, host.id to alert.blockId)) {
+            if (alert is Alert.Waiting) held += host.id to alert.blockId
+            return
+        }
         if (!manager.areNotificationsEnabled()) return
         val state = connections.get(host.id)?.rex?.state?.value
         val facts = state?.blocks?.get(alert.blockId)
@@ -114,8 +131,6 @@ class Alerts(
             .setSubText(listOf(host.name, sessionName).filter { it.isNotBlank() }.joinToString(" · "))
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setAutoCancel(true)
-            // A pane that still waits after a restart or a reconnect is posted again; it sounds only the first time.
-            .setOnlyAlertOnce(alert is Alert.Waiting)
             .setSilent(silent)
             .setContentIntent(openPane(host, alert, state))
             .build()
@@ -146,6 +161,7 @@ class Alerts(
     private fun withdrawAll() {
         for ((hostId, blocks) in shown) blocks.forEach { manager.cancel(tag(hostId, it), ID_WAITING) }
         shown.clear()
+        held.clear()
     }
 
     /** Takes away the notifications of hosts the user removed. */
@@ -157,6 +173,7 @@ class Alerts(
             if (hostId !in ids) manager.cancel(n.tag, n.id)
         }
         shown.keys.retainAll(ids)
+        held.removeAll { it.first !in ids }
     }
 
     private fun openPane(host: Host, alert: Alert, state: HostState?): PendingIntent {
@@ -186,6 +203,14 @@ class Alerts(
     }
 
     companion object {
+        /**
+         * Whether an alert for [pane] is posted now, or held back because the user sees it in Rax:
+         * Home lists the panes that wait, and the pane on screen shows its own state. Panes are host
+         * ID and block ID.
+         */
+        internal fun postsNow(inUse: Boolean, onScreen: Pair<String, String>?, pane: Pair<String, String>): Boolean =
+            !inUse || (onScreen != null && onScreen != pane)
+
         const val CHANNEL_ALERTS = "alerts"
         const val CHANNEL_SERVICE = "connection"
         const val ACTION_OPEN_PANE = "de.uditkaro.rax.OPEN_PANE"

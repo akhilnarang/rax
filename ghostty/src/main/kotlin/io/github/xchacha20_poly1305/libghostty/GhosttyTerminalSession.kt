@@ -185,6 +185,17 @@ public class GhosttyTerminalSession private constructor(
     /** The in-band size report (mode 2048) for the size not yet sent to the transport. */
     private var sizeReport: ByteArray? = null
 
+    /** Runs the resizes of [resizeInBackground] one at a time, in the order they were asked for. */
+    private val resizeThread = Dispatchers.Default.limitedParallelism(1)
+    private var resizesRunning = 0
+
+    /**
+     * Whether a resize from [resizeInBackground] still runs. It holds the terminal, so a call that needs the
+     * terminal waits until it is done. Main thread only.
+     */
+    internal val isResizing: Boolean
+        get() = resizesRunning > 0
+
     init {
         backgroundColor.value = withHandle { GhosttyVt.nativeGetBackgroundColor(it) }
             ?.takeIf { it != 0 }
@@ -224,12 +235,14 @@ public class GhosttyTerminalSession private constructor(
         if (!outputDispatchScheduled.compareAndSet(false, true)) return
         mainScope.launch {
             try {
+                // A resize holds the terminal; the drain runs once the resize is done.
+                if (isResizing) return@launch
                 outputDispatchPending.set(false)
                 withHandle { drainEvents(it) }
                 host?.onTerminalChanged()
             } finally {
                 outputDispatchScheduled.set(false)
-                if (outputDispatchPending.get()) scheduleOutputDispatch()
+                if (outputDispatchPending.get() && !isResizing) scheduleOutputDispatch()
             }
         }
     }
@@ -358,6 +371,52 @@ public class GhosttyTerminalSession private constructor(
     public fun resize(columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {
         resizeTerminal(columns, rows, cellWidthPixels, cellHeightPixels)
         scheduleTransportResize()
+    }
+
+    /**
+     * Like [resize], but a change of columns, which rewraps the whole scrollback, runs on a background thread while
+     * [isResizing] is true. Every resize that comes while one runs waits for it, so the terminal ends at the last
+     * size. The transport gets the size once the terminal has it, and then [onResized] runs, after the last resize
+     * only. Main thread only.
+     */
+    internal fun resizeInBackground(
+        columns: Int,
+        rows: Int,
+        cellWidthPixels: Int,
+        cellHeightPixels: Int,
+        onResized: () -> Unit,
+    ) {
+        if (!isResizing && columns == this.columns) {
+            resize(columns, rows, cellWidthPixels, cellHeightPixels)
+            return
+        }
+        if (columns == this.columns && rows == this.rows &&
+            cellWidthPixels == this.cellWidthPixels && cellHeightPixels == this.cellHeightPixels
+        ) {
+            return
+        }
+        this.columns = columns
+        this.rows = rows
+        this.cellWidthPixels = cellWidthPixels
+        this.cellHeightPixels = cellHeightPixels
+        // The transport gets the size after the terminal has it.
+        resizeSend?.cancel()
+        resizeSend = null
+        resizesRunning++
+        mainScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val report = try {
+                withContext(resizeThread) {
+                    withHandle { GhosttyVt.nativeResize(it, columns, rows, cellWidthPixels, cellHeightPixels) }
+                }
+            } finally {
+                resizesRunning--
+            }
+            if (isResizing) return@launch
+            sizeReport = report?.takeIf { repliesToProgram && it.isNotEmpty() }
+            scheduleTransportResize()
+            if (outputDispatchPending.get()) scheduleOutputDispatch()
+            onResized()
+        }
     }
 
     // Resizing to a size the terminal is only going to hold for the length of a

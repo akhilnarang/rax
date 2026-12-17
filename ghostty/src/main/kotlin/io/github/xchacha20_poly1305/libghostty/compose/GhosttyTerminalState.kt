@@ -60,6 +60,14 @@ public class GhosttyTerminalState {
         internal set
 
     /**
+     * Whether the newest rows stay in sight, clear of the bottom content padding, as output arrives. It turns false
+     * when the user scrolls away from them, also when the scroll only moved the rows within the content padding, and
+     * true again after [scrollToBottom], typing, or a scroll back to them.
+     */
+    public var followsBottom: Boolean by mutableStateOf(true)
+        internal set
+
+    /**
      * Emits each time the user scrolls the scrollback (touch, wheel, Shift+Page Up/Down, or dragging a selection past
      * an edge), but not when new output moves it.
      */
@@ -80,9 +88,6 @@ public class GhosttyTerminalState {
     internal val fontSize: TextUnit
         get() = zoomedFontSize ?: baseFontSize
 
-    /** The font size [steps] sp away from [fontSize], kept in [fontSizeRangeSp]. */
-    internal fun fontSizeAfter(steps: Int): TextUnit = (fontSize.value + steps).coerceIn(fontSizeRangeSp).sp
-
     /** Types [text] as if typed on a keyboard, with the [stickyModifiers]. */
     public fun sendText(text: String) {
         controller?.sendText(text)
@@ -96,9 +101,13 @@ public class GhosttyTerminalState {
         controller?.sendKey(key, mods, text)
     }
 
-    /** Pastes [text], asking first when it could run commands by itself. */
-    public fun pasteText(text: String) {
-        controller?.pasteText(text)
+    /**
+     * Pastes [text], asking first when it could run commands by itself. [onPasted] runs on the main thread right after
+     * the paste went to the session: at once for a safe paste, and after the user confirms for an unsafe one. It does
+     * not run when the user cancels, when [text] is empty, or when no session is shown.
+     */
+    public fun pasteText(text: String, onPasted: (() -> Unit)? = null) {
+        controller?.pasteText(text, onPasted)
     }
 
     /**
@@ -141,7 +150,8 @@ public class GhosttyTerminalState {
 
     internal var focusRequester: FocusRequester? = null
 
-    internal fun focusTerminal() {
+    /** Gives the terminal input focus, so keys go to it again. */
+    public fun focusTerminal() {
         focusRequester?.requestFocus()
     }
 

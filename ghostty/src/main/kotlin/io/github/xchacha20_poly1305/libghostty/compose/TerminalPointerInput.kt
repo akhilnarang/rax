@@ -144,29 +144,34 @@ private suspend fun AwaitPointerEventScope.mouseGesture(
         }
 
         else -> {
+            val cell = controller.selectionCellAt(down.position)
             val modifiers = downEvent.keyboardModifiers
             if (modifiers.isCtrlPressed || modifiers.isMetaPressed) {
-                controller.linkAt(start)?.let(controller::openLink)
+                controller.linkAt(cell)?.let(controller::openLink)
                 awaitRelease(down)
                 return
             }
             if (doubleClick) {
-                controller.selectWord(start.column, start.row)
+                controller.selectWord(cell.column, cell.row)
                 awaitRelease(down)
                 return
             }
-            var anchor = start
             var dragged = false
-            while (true) {
-                val event = awaitPointerEvent()
-                val change = event.changes.firstOrNull { it.id == down.id } ?: return
-                change.consume()
-                if (!change.pressed) break
-                if (!dragged && (change.position - down.position).getDistance() < viewConfiguration.touchSlop) {
-                    continue
+            controller.startSelectionDrag(cell)
+            try {
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: return
+                    change.consume()
+                    if (!change.pressed) break
+                    if (!dragged && (change.position - down.position).getDistance() < viewConfiguration.touchSlop) {
+                        continue
+                    }
+                    dragged = true
+                    controller.dragSelectionTo(change.position)
                 }
-                dragged = true
-                anchor = controller.dragSelection(anchor, change.position)
+            } finally {
+                controller.endSelectionDrag()
             }
             if (!dragged && controller.selectionActive) {
                 controller.clearSelection()
@@ -284,20 +289,14 @@ private suspend fun AwaitPointerEventScope.scroll(
     slopCrossing: PointerInputChange,
     tracker: VelocityTracker,
 ): Float {
-    val cellHeight = controller.glyphs?.cellHeight?.toFloat() ?: return 0f
     val anchor = controller.cellAt(down.position)
-    var accumulated = 0f
+    var pending = 0f
     var lastY = down.position.y
     var change = slopCrossing
     while (true) {
         change.consume()
-        accumulated += lastY - change.position.y
+        pending = controller.scrollBy(pending + lastY - change.position.y, anchor)
         lastY = change.position.y
-        val rows = (accumulated / cellHeight).toInt()
-        if (rows != 0) {
-            accumulated -= rows * cellHeight
-            controller.scrollContent(rows, anchor)
-        }
 
         val event = awaitPointerEvent()
         if (event.changes.count { it.pressed } > 1) {
@@ -326,23 +325,18 @@ private suspend fun fling(
     val program = controller.scrollsProgram
     val limit = if (program) controller.rows / 2 * cellHeight else Float.MAX_VALUE
     var last = 0f
-    var accumulated = 0f
+    var pending = 0f
     AnimationState(0f, if (program) velocity * PROGRAM_FLING_SCALE else velocity).animateDecay(decay) {
         val clamped = value.coerceIn(-limit, limit)
-        accumulated += clamped - last
+        pending = controller.scrollBy(pending + clamped - last, anchor)
         last = clamped
-        val rows = (accumulated / cellHeight).toInt()
-        if (rows != 0) {
-            accumulated -= rows * cellHeight
-            controller.scrollContent(rows, anchor)
-        }
         if (clamped != value) cancelAnimation()
     }
 }
 
 /**
- * Zooms while two fingers are down: the drawing scales with them, and the font size changes once they lift, since
- * each new size lays out the grid again and resizes the program.
+ * Zooms while two fingers are down: the drawing scales with the distance between them, and the font size changes
+ * once they lift, since each new size lays out the grid again and resizes the program.
  */
 private suspend fun AwaitPointerEventScope.pinch(controller: TerminalController, first: PointerEvent) {
     fun pressed(event: PointerEvent) = event.changes.filter { it.pressed }.takeIf { it.size >= 2 }
@@ -356,7 +350,7 @@ private suspend fun AwaitPointerEventScope.pinch(controller: TerminalController,
             event.changes.forEach { it.consume() }
             val fingers = pressed(event) ?: return
             val scale = (fingers[0].position - fingers[1].position).getDistance() / initial
-            controller.pinchTo(((scale - 1f) / PINCH_SCALE_STEP).toInt(), pivot)
+            if (scale.isFinite()) controller.pinchTo(scale, pivot)
         }
     } finally {
         controller.endPinch()
@@ -365,7 +359,7 @@ private suspend fun AwaitPointerEventScope.pinch(controller: TerminalController,
 
 /** Opens the link under a long press, or selects the word and lets the finger extend the selection. */
 private suspend fun AwaitPointerEventScope.longPress(controller: TerminalController, down: PointerInputChange) {
-    val cell = controller.cellAt(down.position)
+    val cell = controller.selectionCellAt(down.position)
     controller.haptics.performHapticFeedback(HapticFeedbackType.LongPress)
     val link = controller.linkAt(cell)
     if (link != null) {
@@ -380,25 +374,24 @@ private suspend fun AwaitPointerEventScope.longPress(controller: TerminalControl
     }
     // The selection keeps the whole word: dragging forward extends it from the word's start, and dragging back
     // from its end.
-    var (wordStart, wordEnd) = controller.currentSelectionEnds() ?: (cell to cell)
-    var pastSlop = false
-    while (true) {
-        val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-        change.consume()
-        if (!change.pressed) break
-        if (!pastSlop && (change.position - down.position).getDistance() < viewConfiguration.touchSlop) continue
-        pastSlop = true
-        controller.hideTextToolbar()
-        controller.magnifierCenter = change.position
-        val finger = controller.cellAt(change.position)
-        val back = finger.row < wordStart.row || (finger.row == wordStart.row && finger.column < wordStart.column)
-        val anchor = if (back) wordEnd else wordStart
-        // Dragging past the edge scrolls, which moves the word's rows too.
-        val scrolled = controller.dragSelection(anchor, change.position).row - anchor.row
-        wordStart = wordStart.copy(row = wordStart.row + scrolled)
-        wordEnd = wordEnd.copy(row = wordEnd.row + scrolled)
+    val (wordStart, wordEnd) = controller.currentSelectionEnds() ?: (cell to cell)
+    controller.startSelectionDrag(wordStart, wordEnd)
+    try {
+        var pastSlop = false
+        while (true) {
+            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+            change.consume()
+            if (!change.pressed) break
+            if (!pastSlop && (change.position - down.position).getDistance() < viewConfiguration.touchSlop) continue
+            pastSlop = true
+            controller.hideTextToolbar()
+            controller.magnifierCenter = change.position
+            controller.dragSelectionTo(change.position)
+        }
+    } finally {
+        controller.endSelectionDrag()
+        controller.magnifierCenter = Offset.Unspecified
     }
-    controller.magnifierCenter = Offset.Unspecified
     controller.showTextToolbar(cell)
 }
 
@@ -423,19 +416,22 @@ private suspend fun AwaitPointerEventScope.dragSelectionHandle(
     down.consume()
     controller.hideTextToolbar()
     // The handle hangs below the text, so the finger is a row below the cell it moves.
-    val bias = 1
-    while (true) {
-        val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-        change.consume()
-        if (!change.pressed) break
-        controller.magnifierCenter = change.position - Offset(0f, controller.glyphs?.cellHeight?.toFloat() ?: 0f)
-        anchor = controller.dragSelection(anchor, change.position, biasRows = bias)
+    controller.startSelectionDrag(anchor, biasRows = 1)
+    try {
+        while (true) {
+            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+            change.consume()
+            if (!change.pressed) break
+            controller.magnifierCenter = change.position - Offset(0f, controller.glyphs?.cellHeight?.toFloat() ?: 0f)
+            controller.dragSelectionTo(change.position)
+        }
+    } finally {
+        anchor = controller.endSelectionDrag() ?: anchor
+        controller.magnifierCenter = Offset.Unspecified
     }
-    controller.magnifierCenter = Offset.Unspecified
     controller.showTextToolbar(anchor)
     return true
 }
 
 private const val WHEEL_SCROLL_ROWS = 3
-private const val PINCH_SCALE_STEP = 0.1f
 private const val PROGRAM_FLING_SCALE = 0.25f

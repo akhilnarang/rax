@@ -28,6 +28,8 @@ library of the app, because an app can load only one gomobile library.
     made as such a stream. A failure that SSH explains is an `SshFailure` from
     `:rex`, with a reason. `SshKeys` makes the authorized_keys line
     of the phone's key, checks a pasted private key, and computes fingerprints.
+    `SshKeepalive.setInterval(ms)` sets how often every SSH connection, open
+    ones included, sends a keepalive.
 - Connections: OkHttp asks `dns` for the address and then connects a socket from
   `socketFactory`. The socket asks Go to dial the address with `tsnet`. Go makes a
   Unix socketpair, copies data between one end and the tailnet connection, and
@@ -43,10 +45,12 @@ library of the app, because an app can load only one gomobile library.
   computer to find Rex's socket, then forwards that socket per stream, or runs
   `rex __internal dial-stdio` per stream where the server refuses to forward.
   Each stream reaches Kotlin as an `FdSocket`, like a tailnet connection. The TCP
-  connection goes through the node for a host on the tailnet, and to addresses
-  that Kotlin looked up otherwise. The phone's key stays in Android's keystore,
-  so Go asks Kotlin to sign (`SSHSigner`). A connection sends a keepalive every
-  15 s, ends after 3 go unanswered, and closes 10 s after its last stream.
+  connection goes through the node for a host on the tailnet, and otherwise to
+  the addresses that Kotlin looked up, dialed 250 ms apart, with the first that
+  connects used. The phone's key stays in Android's keystore, so Go asks Kotlin
+  to sign (`SSHSigner`). A connection sends a keepalive every 15 s, or at the
+  interval set with `SetSSHKeepalive`, ends after 3 go unanswered, and closes
+  10 s after its last stream.
   `ConnectSSHJump` signs in to a jump host first and reaches the computer
   through a `direct-tcpip` channel, as `ssh -J` does, so the jump host looks up
   the computer's name. Errors start with a word that says why (`timeout`,
