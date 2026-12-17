@@ -5,7 +5,8 @@ import java.nio.ByteOrder
 
 /**
  * Reads what the font picker needs from a TrueType, OpenType or collection file: each face's family
- * and style names, weight, slant, and whether its ASCII glyphs share one advance width.
+ * and style names, weight, slant, and whether its ASCII glyphs share one advance width. The work for
+ * each face is bounded, whatever counts a crafted file claims.
  */
 object OpenType {
 
@@ -21,15 +22,34 @@ object OpenType {
 
     class NotAFont(message: String) : Exception(message)
 
-    fun read(bytes: ByteArray): List<Face> = try {
-        readFaces(bytes)
+    /** What the first bytes of a file say it holds, with the usual extension for it. */
+    enum class Kind(val extension: String) { TrueType("ttf"), OpenType("otf"), Collection("ttc") }
+
+    /** How many bytes from the start of a file [kindOf] needs. */
+    const val HEADER_BYTES = 4
+
+    /** The kind of font file whose first bytes are [header], or null when it does not start as a font file does. */
+    fun kindOf(header: ByteArray): Kind? {
+        if (header.size < HEADER_BYTES) return null
+        return when (ByteBuffer.wrap(header).order(ByteOrder.BIG_ENDIAN).getInt(0)) {
+            TTCF -> Kind.Collection
+            OTTO -> Kind.OpenType
+            TRUETYPE, TRUE -> Kind.TrueType
+            else -> null
+        }
+    }
+
+    fun read(bytes: ByteArray): List<Face> = read(ByteBuffer.wrap(bytes))
+
+    /** Reads the faces in [buffer], from its start to its limit, such as a whole file mapped into memory. */
+    fun read(buffer: ByteBuffer): List<Face> = try {
+        readFaces(buffer.duplicate().order(ByteOrder.BIG_ENDIAN))
     } catch (_: IndexOutOfBoundsException) {
         throw NotAFont("truncated")
     }
 
-    private fun readFaces(bytes: ByteArray): List<Face> {
-        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
-        if (bytes.size < 12) throw NotAFont("too short")
+    private fun readFaces(buf: ByteBuffer): List<Face> {
+        if (buf.limit() < 12) throw NotAFont("too short")
         return when (val tag = buf.getInt(0)) {
             TTCF -> {
                 val count = buf.getInt(8)
@@ -110,10 +130,9 @@ object OpenType {
         val hmtx = tables["hmtx"] ?: return false
         val metrics = buf.getShort(hhea + 34).toInt() and 0xFFFF
         if (metrics == 0) return false
-        val glyphs = glyphLookup(buf, cmap) ?: return false
+        val glyphs = asciiGlyphs(buf, cmap) ?: return false
         val widths = HashSet<Int>()
-        for (cp in 0x21..0x7E) {
-            val glyph = glyphs(cp)
+        for (glyph in glyphs) {
             if (glyph == 0) continue
             val entry = minOf(glyph, metrics - 1)
             widths += buf.getShort(hmtx + entry * 4).toInt() and 0xFFFF
@@ -122,8 +141,14 @@ object OpenType {
         return widths.size == 1
     }
 
-    /** A codepoint-to-glyph function from the best Unicode subtable (format 12, then 4). */
-    private fun glyphLookup(buf: ByteBuffer, cmap: Int): ((Int) -> Int)? {
+    /**
+     * The glyph of each printable ASCII character, [FIRST] to [LAST], from the best Unicode subtable
+     * (format 12, then 4), or null without one. Both formats list their ranges in ascending order
+     * without overlaps, so each range starts above the one before. The search ends at the first range
+     * that starts past ASCII, which comes within the first 128 ranges whatever count the table claims,
+     * and a range out of order means a broken table.
+     */
+    private fun asciiGlyphs(buf: ByteBuffer, cmap: Int): IntArray? {
         val count = buf.getShort(cmap + 2).toInt() and 0xFFFF
         var format4 = -1
         var format12 = -1
@@ -139,21 +164,23 @@ object OpenType {
                 4 -> format4 = sub
             }
         }
+        val glyphs = IntArray(LAST - FIRST + 1)
         if (format12 >= 0) {
-            val groups = buf.getInt(format12 + 12)
-            return { cp ->
-                var glyph = 0
-                for (g in 0 until groups) {
-                    val r = format12 + 16 + g * 12
-                    val start = buf.getInt(r)
-                    val end = buf.getInt(r + 4)
-                    if (cp in start..end) {
-                        glyph = buf.getInt(r + 8) + (cp - start)
-                        break
-                    }
+            val groups = buf.getInt(format12 + 12).toLong() and 0xFFFFFFFFL
+            var previousEnd = -1L
+            for (g in 0 until groups) {
+                val r = format12 + 16 + g.toInt() * 12
+                val start = buf.getInt(r).toLong() and 0xFFFFFFFFL
+                val end = buf.getInt(r + 4).toLong() and 0xFFFFFFFFL
+                if (start <= previousEnd || end < start) throw NotAFont("cmap groups out of order")
+                if (start > LAST) break
+                val first = buf.getInt(r + 8)
+                for (cp in maxOf(start, FIRST.toLong())..minOf(end, LAST.toLong())) {
+                    glyphs[cp.toInt() - FIRST] = first + (cp - start).toInt()
                 }
-                glyph
+                previousEnd = end
             }
+            return glyphs
         }
         if (format4 >= 0) {
             val segX2 = buf.getShort(format4 + 6).toInt() and 0xFFFF
@@ -161,29 +188,33 @@ object OpenType {
             val starts = ends + segX2 + 2
             val deltas = starts + segX2
             val ranges = deltas + segX2
-            return { cp ->
-                var glyph = 0
-                for (s in 0 until segX2 / 2) {
-                    val end = buf.getShort(ends + s * 2).toInt() and 0xFFFF
-                    if (cp > end) continue
-                    val start = buf.getShort(starts + s * 2).toInt() and 0xFFFF
-                    if (cp < start) break
-                    val delta = buf.getShort(deltas + s * 2).toInt()
-                    val rangeOffset = buf.getShort(ranges + s * 2).toInt() and 0xFFFF
-                    glyph = if (rangeOffset == 0) {
+            var previousEnd = -1
+            for (s in 0 until segX2 / 2) {
+                val end = buf.getShort(ends + s * 2).toInt() and 0xFFFF
+                val start = buf.getShort(starts + s * 2).toInt() and 0xFFFF
+                if (start <= previousEnd || end < start) throw NotAFont("cmap segments out of order")
+                if (start > LAST) break
+                val delta = buf.getShort(deltas + s * 2).toInt()
+                val rangeOffset = buf.getShort(ranges + s * 2).toInt() and 0xFFFF
+                for (cp in maxOf(start, FIRST)..minOf(end, LAST)) {
+                    glyphs[cp - FIRST] = if (rangeOffset == 0) {
                         (cp + delta) and 0xFFFF
                     } else {
                         val at = ranges + s * 2 + rangeOffset + (cp - start) * 2
                         val g = buf.getShort(at).toInt() and 0xFFFF
                         if (g == 0) 0 else (g + delta) and 0xFFFF
                     }
-                    break
                 }
-                glyph
+                previousEnd = end
             }
+            return glyphs
         }
         return null
     }
+
+    /** The printable ASCII characters, whose widths say whether a font is monospaced. */
+    private const val FIRST = 0x21
+    private const val LAST = 0x7E
 
     private const val TTCF = 0x74746366
     private const val TRUETYPE = 0x00010000

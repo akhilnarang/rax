@@ -61,6 +61,11 @@ isolated server and look at it in each font.
 - Only fonts with an open license can be bundled. SF Mono's license limits it to Apple platforms,
   so users add it themselves: Rax imports font files, groups faces into families by name, and
   rejects fonts that are not monospaced (`OpenType` reads the tables).
+- An import reads a file's first bytes before the rest, and takes files of up to 512 MB. It copies
+  each file once to `files/fonts/files/`, and every family with faces in that file, as in a
+  collection, points at the one copy. `OpenType` reads the copy mapped into memory, outside the
+  lock that removing a font takes, and its work per face is bounded: a `cmap` whose ranges are out
+  of order is a broken font.
 - When a release drops a bundled font, `AppGraph` switches a saved choice of it back to the
   default font.
 

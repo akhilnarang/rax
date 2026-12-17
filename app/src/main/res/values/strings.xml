@@ -346,5 +346,6 @@
     <string name="acknowledgements_themes">Themes</string>
     <string name="acknowledgements_software">Software</string>
     <string name="acknowledgements_fonts">Fonts</string>
+    <string name="font_error_too_large">That file is larger than %1$d MB, which is too large for a font.</string>
     <string name="acknowledgements_idea">Inspired by</string>
 </resources>
