@@ -82,4 +82,6 @@ data class TabRow(
     val waiting: Boolean,
     /** When the program started to wait, in milliseconds since the epoch, if it says. */
     val waitingSince: Long? = null,
+    /** The program says that it is at work, and does not wait. */
+    val working: Boolean = false,
 )

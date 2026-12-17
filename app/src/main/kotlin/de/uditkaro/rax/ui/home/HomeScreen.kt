@@ -102,6 +102,7 @@ import de.uditkaro.rax.ui.components.RenameDialog
 import de.uditkaro.rax.ui.components.RowBase
 import de.uditkaro.rax.ui.components.SectionHeader
 import de.uditkaro.rax.ui.components.StatusDot
+import de.uditkaro.rax.ui.components.WorkingDots
 
 class HomeActions(
     val openTab: (TabRow) -> Unit,
@@ -644,7 +645,7 @@ private fun TabRowView(tab: TabRow, onOpen: (TabRow) -> Unit, showSession: Boole
             }
         }
         // While the tab's program works, the dots take the chevron's place.
-        RaxIcon(R.drawable.ic_chevron_right, null, tint = c.textTertiary, size = 20.dp)
+        if (tab.working) WorkingDots() else RaxIcon(R.drawable.ic_chevron_right, null, tint = c.textTertiary, size = 20.dp)
     }
 }
 
@@ -687,6 +688,7 @@ private fun SideTab(tab: TabRow, side: SideList, onOpen: (TabRow) -> Unit, showS
         }
         Box(Modifier.widthIn(min = 12.dp), contentAlignment = Alignment.Center) {
             when {
+                !selected && tab.working -> WorkingDots(Modifier.padding(horizontal = 14.dp))
                 !selected -> Unit
                 // While a split or a new tab waits for Rex, a spinner takes the place of the actions.
                 side.working -> Box(Modifier.size(Metrics.touch), contentAlignment = Alignment.Center) {

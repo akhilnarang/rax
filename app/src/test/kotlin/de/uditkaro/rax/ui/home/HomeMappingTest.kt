@@ -135,6 +135,22 @@ class HomeMappingTest {
     }
 
     @Test
+    fun aTabIsMarkedAsWorkingWhileItsProgramWorksAndDoesNotWait() {
+        val window = WindowView(id = "w", layers = listOf(LayerView(blocks = listOf(BlockView(id = "p")))))
+        fun row(vararg records: Pair<String, ProgramRecord>) =
+            tabRow(r, "h", "s", "s", window, 0, mapOf("p" to BlockFacts("s", pwd = "/srv/app", status = mapOf(*records), statusRead = true)))!!
+        val working = row("" to ProgramRecord(state = "working"))
+        assertEquals(true, working.working)
+        // The row keeps where the program runs, and shows what the program says about its work when it says it.
+        assertEquals("/srv/app", working.detail)
+        assertEquals("Compiling", row("" to ProgramRecord(state = "working", msg = "Compiling")).detail)
+        assertEquals(false, row("" to ProgramRecord(state = "idle")).working)
+        val waits = row("" to ProgramRecord(state = "working"), "child" to ProgramRecord(state = "blocked"))
+        assertEquals(false, waits.working)
+        assertEquals(true, waits.waiting)
+    }
+
+    @Test
     fun aTabOpensThePaneThatWaits() {
         val window = WindowView(
             id = "w",

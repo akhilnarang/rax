@@ -113,6 +113,11 @@ and two tabs stand in for them, so nothing moves when the sessions arrive. The "
 appears only when there are at least two sessions; with one session, the waiting tab's own row is
 enough.
 
+A tab whose program reports that it is at work shows `WorkingDots` in the place of its chevron:
+three dots that light up one after another, as in Rex's tab list. The dots say that it works, so
+the line under the title keeps the program and its directory, or shows what the program says about
+its work. A program that waits shows no dots, because the warning colour already marks its row.
+
 A tap on a session's name folds its tabs away or unfolds them. The tabs shrink and grow from the
 name, the arrow turns, and the rows below follow the edge. While a session folds, those rows have
 their own move animation off (`Folds` in `HomeScreen.kt`), because it would trail behind the edge.

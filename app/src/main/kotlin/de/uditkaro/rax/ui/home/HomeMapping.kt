@@ -446,7 +446,8 @@ fun tabRow(
     }
     val detail = when {
         waiting != null -> waitingText(r, waiting)
-        working != null -> working.msg?.takeIf { it.isNotBlank() } ?: r.getString(R.string.status_working)
+        // The row's dots say that the program works, so the line keeps what it runs unless the program says more.
+        working != null -> working.msg?.takeIf { it.isNotBlank() } ?: runs
         else -> runs
     }
     return TabRow(
@@ -462,6 +463,7 @@ fun tabRow(
         behind = window.blocks.filter { it.isTerminal && it.id != null && it.id != paneId }.map { paneTile(blocks[it.id]) },
         waiting = waiting != null,
         waitingSince = waiting?.updatedAt?.let { runCatching { OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull() },
+        working = waiting == null && working != null,
     )
 }
 
