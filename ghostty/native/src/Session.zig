@@ -75,6 +75,8 @@ background: i32 = 0,
 foreground: i32 = 0,
 /// `terminal.compressionActivity()` when history compression last finished.
 compressed_at_activity: ?u64 = null,
+/// `render.imagePlacementsGeneration()` when the last frame was written.
+placements_generation: ?u64 = null,
 
 /// The session's GhosttyVtCallbacks, for clipboard reads the program
 /// requests. `env` is only set while Kotlin is inside a call that can run
@@ -201,7 +203,8 @@ fn initStream(self: *Session, terminfo_name: ?[]const u8) !void {
         .write_pty = &writePty,
         .bell = &bell,
         .desktop_notification = &desktopNotification,
-        .drag_and_drop = null,
+        .drop = null,
+        .drag = null,
         .color_scheme = &colorScheme,
         .device_attributes = &deviceAttributes,
         .enquiry = null,
@@ -321,7 +324,7 @@ pub fn argb(rgb: vt.color.RGB) i32 {
 
 fn fromHandler(handler: *Handler) *Session {
     const stream: *vt.TerminalStream = @fieldParentPtr("handler", handler);
-    return @fieldParentPtr("stream", stream);
+    return @alignCast(@fieldParentPtr("stream", stream));
 }
 
 fn EffectResult(comptime name: []const u8) type {

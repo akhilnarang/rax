@@ -110,8 +110,10 @@ pub fn write(session: *Session, buf: []u8) i32 {
     state.update(session.alloc, &session.terminal) catch return failed;
 
     const cursor = cursorCell(session);
+    // Changes whenever the update changed the image placements.
+    const placements_generation = state.imagePlacementsGeneration();
     var header: Header = .{
-        .dirty = @intFromEnum(state.dirty) | if (session.terminal.screens.active.kitty_images.dirty)
+        .dirty = @intFromEnum(state.dirty) | if (session.placements_generation != placements_generation)
             kitty_placements_dirty_bit
         else
             0,
@@ -130,7 +132,7 @@ pub fn write(session: *Session, buf: []u8) i32 {
         .rows_below = state.overscan.below,
     };
     defer @memcpy(buf[0..@sizeOf(Header)], std.mem.asBytes(&header));
-    session.terminal.screens.active.kitty_images.dirty = false;
+    session.placements_generation = placements_generation;
     if (state.dirty == .false) return 0;
 
     var writer: RowWriter = .{ .buf = buf, .offset = @sizeOf(Header), .cols = state.cols };
@@ -289,19 +291,19 @@ fn cell(
         fg_color = style.fg_color;
         bg_color = style.bg_color;
         // Bold text in one of the 8 base colors uses its bright variant.
-        if (f.bold) switch (fg_color) {
+        if (f.bold) switch (fg_color.value()) {
             .palette => |i| if (i < 8) {
-                fg_color = .{ .palette = i + 8 };
+                fg_color = .palette(i + 8);
             },
             else => {},
         };
     }
     // Background-only cells carry their color in the cell content.
     switch (raw.content_tag) {
-        .bg_color_palette => bg_color = .{ .palette = raw.content.color_palette.data },
+        .bg_color_palette => bg_color = .palette(raw.content.color_palette.data),
         .bg_color_rgb => {
             const rgb = raw.content.color_rgb;
-            bg_color = .{ .rgb = .{ .r = rgb.r, .g = rgb.g, .b = rgb.b } };
+            bg_color = .rgb(.{ .r = rgb.r, .g = rgb.g, .b = rgb.b });
         },
         .codepoint, .codepoint_grapheme => {},
     }
@@ -323,7 +325,7 @@ fn cell(
 }
 
 fn resolve(color: vt.Style.Color, palette: *const vt.color.Palette) ?i32 {
-    return switch (color) {
+    return switch (color.value()) {
         .none => null,
         .palette => |i| Session.argb(palette[i]),
         .rgb => |rgb| Session.argb(rgb),

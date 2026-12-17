@@ -7,7 +7,9 @@ plugins {
 
 android {
     namespace = "de.uditkaro.rax.tailnet"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
     ndkVersion = libs.versions.ndk.get()
 
     defaultConfig {

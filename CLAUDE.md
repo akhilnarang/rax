@@ -54,7 +54,7 @@ and Rax's own key (`PhoneKey`) never leaves the keystore.
 
 ## Build and test
 
-JDK 21, the Android SDK with platform 37, the NDK in `gradle/libs.versions.toml`, Go at the
+JDK 21, the Android SDK with platform 37.2, the NDK in `gradle/libs.versions.toml`, Go at the
 version in `tailnet/go/go.mod`, and Zig at `minimum_zig_version` in
 `ghostty/native/build.zig.zon`. The first build also builds the Go library and Ghostty.
 

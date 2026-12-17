@@ -13,7 +13,9 @@ val keystoreProperties = Properties().apply {
 
 android {
     namespace = "de.uditkaro.rax"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "de.uditkaro.rax"

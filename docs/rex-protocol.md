@@ -510,8 +510,9 @@ libghostty Go module version is in its build info (section 10). For Android:
 
 - SagerNet/libghostty-android exposes GHOSTSNP restore (public PR "expose GHOSTSNP terminal snapshots").
 - The existing client feeds the snapshot to `io.github.sagernet:libghostty-android:0.1.0-alpha02` **(existing client only)**.
-- Rax's `:ghostty` decodes it with Ghostty's `snapshot.decode` at Ghostty `df246d0`, which reads the
-  snapshots of Rex 0.0.1793890641 (libghostty `df1957c`). `GhosttySnapshotTest` restores one.
+- Rax's `:ghostty` decodes it with Ghostty's `snapshot.decode` at Ghostty `58deb5f` (libghostty-vt
+  1.1.0), which reads the snapshots of Rex 1.0.1 (libghostty `5bbe1d0`) and of Rex 0.0.1793890641
+  (libghostty `df1957c`). `GhosttySnapshotTest` restores one from Rex 1.0.1.
 
 Fallback without a decoder: find the snapshot end by walking the records (or by scanning for
 `ESC _ rex1;<nonce>;`), drop the snapshot, then draw the initial screen from

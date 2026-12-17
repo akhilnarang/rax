@@ -88,7 +88,7 @@ After any rule change, test a release build on a device: R8 problems show up onl
 `.github/workflows/preview.yml` runs on every push to `main`:
 
 1. It installs the SDK packages with `sdkmanager`. The platform package is
-   `platforms;android-37.0`, with `.0`. It reads the NDK version from `gradle/libs.versions.toml`.
+   `platforms;android-37.2`, the `compileSdk` of the modules. It reads the NDK version from `gradle/libs.versions.toml`.
 2. It sets up JDK 21, Go from `tailnet/go/go.mod` and Zig at `minimum_zig_version` in
    `ghostty/native/build.zig.zon`, and restores Zig's cache for the Ghostty build. It writes the
    signing key from the secrets, runs the unit tests and `assembleGithubRelease`, and compiles
