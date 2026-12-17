@@ -74,8 +74,8 @@ import io.github.xchacha20_poly1305.libghostty.compose.rememberGhosttyTerminalSt
 
 /**
  * An open tab on a wide screen: every pane of it at once, each in its own block, in Rex's layout. The pane that
- * was touched last gets the keys. The key bar comes only with the keyboard, so the panes reach the bottom of the
- * screen.
+ * was touched last gets the keys. The key bar comes only with the keyboard, so the panes reach down to the
+ * navigation bar.
  *
  * While the list shows next to the tab ([listDocked]), the tab's row there has its name and its actions. Otherwise
  * a bar over the first pane has them, and its button shows the list. [actions] says whether the actions are open.
@@ -146,7 +146,8 @@ fun WideTerminalScreen(
     // How much of the bottom of the screen the bar and the keyboard cover. The panes keep their sizes, so their
     // programs get no resize, and each pane's rows move up as far as its last line and its cursor need.
     val covered = { if (bar) barHeight + belowBar.getBottom(density) else 0 }
-    val navigationBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    // The panes end where the navigation bar starts.
+    val below = maxOf(WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(), EDGE)
     val sides = WindowInsets.safeDrawing.only(if (listDocked) WindowInsetsSides.End else WindowInsetsSides.Horizontal)
 
     Box(Modifier.fillMaxSize().windowInsetsPadding(sides)) {
@@ -154,14 +155,14 @@ fun WideTerminalScreen(
             Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(start = if (listDocked) 0.dp else EDGE, top = 4.dp, end = EDGE, bottom = EDGE)
+                .padding(start = if (listDocked) 0.dp else EDGE, top = 4.dp, end = EDGE, bottom = below)
                 // Keeps panes that move up from drawing over the status bar.
                 .clipToBounds(),
         ) {
             val width = constraints.maxWidth
             val height = constraints.maxHeight
             val gap = with(density) { PANE_GAP.roundToPx() }
-            val edge = with(density) { EDGE.roundToPx() }
+            val belowPanes = with(density) { below.roundToPx() }
             val boxes = remember(tabPanes, width, height, gap) { tabPanes?.let { tabBoxes(it, width, height, gap) }.orEmpty() }
             // The bar with the tab's name is over the first pane, which leaves it room.
             val barInset = if (listDocked) PANE_PADDING else EDGE * 2 + with(density) { tabBarHeight.toDp() }
@@ -170,7 +171,7 @@ fun WideTerminalScreen(
             val keysBox = boxes.firstOrNull { it.id == target?.blockId }
             val keysTop by animateIntAsState(keysBox?.top ?: 0, label = "keysTop")
             val keysBelow by animateIntAsState(keysBox?.let { height - it.bottom } ?: 0, label = "keysBelow")
-            val lift = { (covered() - keysBelow - edge).coerceIn(0, keysTop.coerceAtLeast(0)) }
+            val lift = { (covered() - keysBelow - belowPanes).coerceIn(0, keysTop.coerceAtLeast(0)) }
 
             if (boxes.isEmpty()) {
                 // The tab's layout has not arrived, or the computer is gone.
@@ -195,8 +196,6 @@ fun WideTerminalScreen(
                             if (focused == box.id) focused = null
                         }
                     }
-                    // A pane at the bottom of the screen keeps its rows clear of the navigation bar.
-                    val bottomInset = if (box.bottom == height) (navigationBar - EDGE).coerceAtLeast(PANE_PADDING) else PANE_PADDING
                     PaneBlock(
                         graph = graph,
                         vm = vm,
@@ -208,8 +207,7 @@ fun WideTerminalScreen(
                         font = font,
                         fontSize = s.fontSize,
                         topInset = if (i == 0) barInset else PANE_PADDING,
-                        bottomInset = bottomInset,
-                        covered = { covered() - (height - box.bottom) - edge - lift() },
+                        covered = { covered() - (height - box.bottom) - belowPanes - lift() },
                         showImeOnTap = !textBox,
                         transfer = transfer,
                         onFocus = { has ->
@@ -294,7 +292,6 @@ private fun PaneBlock(
     font: FontFamily?,
     fontSize: Float,
     topInset: Dp,
-    bottomInset: Dp,
     covered: () -> Int,
     showImeOnTap: Boolean,
     transfer: Transfer?,
@@ -317,7 +314,6 @@ private fun PaneBlock(
     state.showImeOnTap = showImeOnTap && !view.isMessage
     // As in Rex's windows, the panes that do not get the keys are fainter.
     val alpha by animateFloatAsState(if (keys) 1f else UNFOCUSED_ALPHA, label = "pane")
-    val inset = with(density) { bottomInset.roundToPx() }
     val padding = with(density) { PANE_PADDING.roundToPx() }
 
     PaneFrame(Color(theme.terminal.background), floating, modifier) {
@@ -327,7 +323,7 @@ private fun PaneBlock(
                 state = state,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(start = PANE_PADDING, top = topInset, end = PANE_PADDING, bottom = bottomInset)
+                    .padding(start = PANE_PADDING, top = topInset, end = PANE_PADDING, bottom = PANE_PADDING)
                     .graphicsLayer { this.alpha = alpha }
                     .onFocusChanged { onFocus(it.isFocused) },
                 theme = remember(theme) { theme.terminal.toGhostty() },
@@ -336,7 +332,7 @@ private fun PaneBlock(
                 fontSize = fontSize.sp,
                 focusOnAttach = keys,
                 keyboardOnAttach = false,
-                contentPadding = BottomPadding(density) { covered() - inset },
+                contentPadding = BottomPadding(density) { covered() - padding },
                 onFontSizeChanged = { size -> graph.updateSettings { setFontSize(size.value) } },
             )
         }
@@ -344,7 +340,7 @@ private fun PaneBlock(
             Modifier
                 .fillMaxSize()
                 .padding(top = topInset - PANE_PADDING)
-                .padding(BottomPadding(density) { maxOf(covered(), inset - padding) }),
+                .padding(BottomPadding(density) { covered() }),
         ) {
             if (hasScreen) {
                 GhosttyJumpToBottomButton(

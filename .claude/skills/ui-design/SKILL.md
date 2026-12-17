@@ -224,7 +224,7 @@ list, as in Rex's own apps.
 - Every pane of the tab shows at once, in Rex's layout, each in a rounded block in the terminal's
   colour on `RaxColors.backdrop`. The pane touched last gets the keys, and the others are fainter,
   as in Rex's windows. A floating pane has a shadow.
-- There is no dock, so the panes reach the bottom of the screen. The key row comes with the
+- There is no dock, so the panes reach down to the navigation bar. The key row comes with the
   keyboard.
 - A button at the top of the list hides it. A small bar over the first pane then has the button
   that shows it again, the tab's name with the tab switcher, and the menu.
