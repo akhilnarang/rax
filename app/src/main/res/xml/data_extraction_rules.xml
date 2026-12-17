@@ -1,11 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
-    <!-- The tailnet node's keys and imported fonts stay on this phone. -->
+    <!-- The tailnet node's keys and imported fonts stay on this phone, and so do the cookies and storage
+         of the in-app browser, with every host's WebView profile, which are all in app_webview. -->
     <cloud-backup>
         <exclude domain="file" path="tailnet" />
         <exclude domain="file" path="fonts" />
+        <exclude domain="root" path="app_webview" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="tailnet" />
+        <exclude domain="root" path="app_webview" />
     </device-transfer>
 </data-extraction-rules>

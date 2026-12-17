@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Android 11 and earlier read these rules; later versions read data_extraction_rules.xml. -->
 <full-backup-content>
-    <!-- The tailnet node's keys and imported fonts stay on this phone. -->
+    <!-- The tailnet node's keys and imported fonts stay on this phone, and so do the cookies and storage
+         of the in-app browser, with every host's WebView profile, which are all in app_webview. -->
     <exclude domain="file" path="tailnet" />
     <exclude domain="file" path="fonts" />
+    <exclude domain="root" path="app_webview" />
 </full-backup-content>
