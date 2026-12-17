@@ -9,12 +9,13 @@ import de.uditkaro.rax.ui.hosts.rexDeviceName
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
@@ -25,6 +26,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -54,31 +56,51 @@ class RexDiscoveryModel(graph: AppGraph) : ViewModel() {
     val answers: StateFlow<Map<String, RexServer?>> = _answers.asStateFlow()
 
     init {
-        viewModelScope.launch {
-            combine(graph.tailnet.status, graph.tailnet.peers) { status, peers ->
-                if (status is TailnetStatus.Running) rexCandidates(peers) else null
-            }
-                .distinctUntilChanged { a, b -> a?.map { it.dnsName }?.sorted() == b?.map { it.dnsName }?.sorted() }
-                .collectLatest { online ->
-                    if (online == null) return@collectLatest
-                    val names = online.map { it.dnsName }.toSet()
-                    _answers.update { it.filterKeys { name -> name in names } }
-                    coroutineScope {
-                        online.filter { it.dnsName !in _answers.value }.forEach { peer ->
-                            launch {
-                                val server = findRexServer(probe, peer)
-                                _answers.update { it + (peer.dnsName to server) }
-                            }
-                        }
-                    }
-                }
+        val candidates = combine(graph.tailnet.status, graph.tailnet.peers) { status, peers ->
+            if (status is TailnetStatus.Running) rexCandidates(peers) else null
         }
+        viewModelScope.launch { discoverRex(candidates, _answers) { findRexServer(probe, it) } }
     }
 }
 
-/** The client for [findRexServer]: [tailnetHttp] with a short time limit. */
+/**
+ * Keeps [answers] for the computers in [candidates], which is null while the node does not run. Each
+ * new computer is asked with [find]. When a computer leaves, its answer goes, and its probe stops if
+ * it still runs, and the probes of the others go on. Returns only when cancelled. It must run on one
+ * thread, such as the main thread, because its probes share a map.
+ */
+internal suspend fun discoverRex(
+    candidates: Flow<List<TailnetPeer>?>,
+    answers: MutableStateFlow<Map<String, RexServer?>>,
+    find: suspend (TailnetPeer) -> RexServer?,
+): Unit = coroutineScope {
+    val probes = HashMap<String, Job>()
+    candidates
+        .distinctUntilChanged { a, b -> a?.map { it.dnsName }?.sorted() == b?.map { it.dnsName }?.sorted() }
+        .collect { online ->
+            val names = online.orEmpty().map { it.dnsName }.toSet()
+            (probes.keys - names).forEach { probes.remove(it)?.cancel() }
+            if (online == null) return@collect
+            answers.update { it.filterKeys { name -> name in names } }
+            online.filter { it.dnsName !in answers.value && it.dnsName !in probes }.forEach { peer ->
+                probes[peer.dnsName] = launch {
+                    val server = find(peer)
+                    answers.update { it + (peer.dnsName to server) }
+                    probes.remove(peer.dnsName)
+                }
+            }
+        }
+}
+
+/**
+ * The client for [findRexServer]: [tailnetHttp] with a short time limit, and with a dispatcher of its
+ * own, so that on a large tailnet the probes wait for each other and not the app's other connections.
+ */
 fun rexProbeClient(tailnetHttp: OkHttpClient): OkHttpClient =
-    tailnetHttp.newBuilder().callTimeout(PROBE_TIMEOUT_S, TimeUnit.SECONDS).build()
+    tailnetHttp.newBuilder()
+        .dispatcher(Dispatcher().apply { maxRequests = PROBES_AT_ONCE })
+        .callTimeout(PROBE_TIMEOUT_S, TimeUnit.SECONDS)
+        .build()
 
 /**
  * Asks [peer] whether Rex listens there: on HTTPS, where Rex's built-in Tailscale serves, and on
@@ -136,4 +158,5 @@ private fun isErrorJson(body: String): Boolean =
 
 private const val REX_PORT = 7297
 private const val PROBE_TIMEOUT_S = 5L
+private const val PROBES_AT_ONCE = 16
 private const val MAX_BODY_BYTES = 4096L

@@ -1,6 +1,7 @@
 package libtailnet
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -86,6 +87,20 @@ func TestLoginRequestedOnceForNeedsLogin(t *testing.T) {
 	n.apply(stateMsg(ipn.Running))
 	if n.loginRequested {
 		t.Error("loginRequested stays after Running")
+	}
+}
+
+func TestAFailedLoginRequestShowsAndIsRequestedAgain(t *testing.T) {
+	n := newTestNode(ipn.NeedsLogin)
+	n.loginFailed(errors.New("context deadline exceeded"))
+	if n.errMsg == "" {
+		t.Error("the failure does not show")
+	}
+	if n.loginRequested {
+		t.Error("a login still counts as requested")
+	}
+	if _, start := n.apply(stateMsg(ipn.NeedsLogin)); !start {
+		t.Error("no login requested on the next message")
 	}
 }
 

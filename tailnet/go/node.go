@@ -155,12 +155,18 @@ func Login() error {
 	}
 	ctx, cancel := context.WithTimeout(n.ctx, 30*time.Second)
 	defer cancel()
-	return n.login(ctx)
+	if err := n.login(ctx); err != nil {
+		n.loginFailed(err)
+		return err
+	}
+	return nil
 }
 
 // Logout logs the node out and deletes its keys, then requests a login URL
 // for the next login. If the control server cannot be told, the node keeps
-// its keys and runs on, and Logout returns the error.
+// its keys and runs on, and Logout returns the error. Once the keys are
+// deleted the logout has succeeded, so a login URL that cannot be requested
+// shows as the node's error, and Logout returns nil.
 func Logout() error {
 	lifecycle.Lock()
 	defer lifecycle.Unlock()
@@ -181,7 +187,12 @@ func Logout() error {
 	n.errMsg = ""
 	n.loggingErr = ""
 	n.mu.Unlock()
-	return n.login(ctx)
+	loginCtx, cancelLogin := context.WithTimeout(n.ctx, 30*time.Second)
+	defer cancelLogin()
+	if err := n.login(loginCtx); err != nil {
+		n.loginFailed(err)
+	}
+	return nil
 }
 
 // resume runs the node again with its keys after a failed logout. The
@@ -208,6 +219,27 @@ func (n *node) login(ctx context.Context) error {
 		return err
 	}
 	return n.lc.StartLoginInteractive(ctx)
+}
+
+// loginFailed records that requesting a login URL failed. No login is in
+// progress then, so the bus watcher requests one the next time the node needs
+// a login, and the failure shows as the node's error, which the app offers to
+// retry. A NeedsLogin with no URL would show as starting, with nothing to tap.
+func (n *node) loginFailed(err error) {
+	logWarnf("requesting a login URL: %v", err)
+	n.mu.Lock()
+	n.loginRequested = false
+	n.errMsg = "requesting a login URL: " + err.Error()
+	n.mu.Unlock()
+	n.markDirty()
+}
+
+// markDirty makes publishLoop send the status again.
+func (n *node) markDirty() {
+	select {
+	case n.dirty <- struct{}{}:
+	default:
+	}
 }
 
 // prefs returns the prefs the way tsnet sets them at start.
@@ -266,15 +298,12 @@ func (n *node) readBus(w *local.IPNBusWatcher) {
 				ctx, cancel := context.WithTimeout(n.ctx, 30*time.Second)
 				defer cancel()
 				if err := n.lc.StartLoginInteractive(ctx); err != nil && n.ctx.Err() == nil {
-					logWarnf("starting login: %v", err)
+					n.loginFailed(err)
 				}
 			}()
 		}
 		if changed {
-			select {
-			case n.dirty <- struct{}{}:
-			default:
-			}
+			n.markDirty()
 		}
 	}
 }

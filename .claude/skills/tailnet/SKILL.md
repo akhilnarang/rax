@@ -61,7 +61,10 @@ Tailscale screen (`Settings.tailscaleApp`). Then:
   state, a login URL or a finished login), except that a tailnet that requires network flow logs
   stays an error (`loggingRequired`) until the node runs again or signs out.
 - A sign-out that cannot reach Tailscale puts the node back with its keys, so it stays signed in,
-  and the app says that the sign-out failed.
+  and the app says that the sign-out failed. Once the keys are deleted the sign-out has succeeded.
+  The login URL after it is requested with a deadline of its own, and when that request fails, as
+  any login request can, the node shows an error with Retry, and the next time the node needs a
+  login it requests one again.
 - Sign-in: when the node needs a login, its status carries the auth URL, and Rax opens it in a
   Custom Tab (`rememberTailnetSignIn`). Keys live in `noBackupFilesDir/tailnet`, so a backup
   restored on another phone does not clone this device.
@@ -78,7 +81,10 @@ Tailscale screen (`Settings.tailscaleApp`). Then:
 A control endpoint answers a plain GET with HTTP 426 (Upgrade Required), and that is the test. A
 Rex that does not let this Tailscale account in answers 403 with a JSON `{"error": ...}` (server
 doc, not probed); it is listed with that reason and opens nothing. Each computer is probed once,
-and again after it was offline, and leaving the screen cancels the probes. The name Rax shows drops
+and again after it was offline, and leaving the screen cancels the probes. When computers come
+online or go, only the probes of those that went stop. The probes have an OkHttp dispatcher of
+their own with at most 16 calls at once, so on a large tailnet they wait for each other and leave
+the app's shared dispatcher to the hosts' connections. The name Rax shows drops
 a `-rex` suffix or `rex-` prefix, because Rex names its device `<name>-rex` by default.
 
 ## Privacy

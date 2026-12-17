@@ -74,6 +74,9 @@ library of the app, because an app can load only one gomobile library.
   resolver, so `/etc/resolv.conf` is not needed.
 - TLS roots: Go reads `/system/etc/security/cacerts`. On Android 14 and later the
   current roots are in `/apex/com.android.conscrypt/cacerts`, so Go uses that
+  When the request fails, `status` is an `Error`, which `retry()` clears by
+  starting the node again. A `logout()` whose keys are deleted succeeds also
+  when the login URL after it cannot be requested.
   directory when it exists (`SSL_CERT_DIR`). Tailscale also has built-in Let's
   Encrypt roots for its own servers.
 - Apps have no `HOME` and no writable temp directory, and Tailscale code that

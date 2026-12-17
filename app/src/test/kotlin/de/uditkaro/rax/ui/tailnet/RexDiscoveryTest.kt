@@ -4,9 +4,15 @@ import de.uditkaro.rax.tailnet.TailnetPeer
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -87,5 +93,53 @@ class RexDiscoveryTest {
             job.cancel()
         }
         assertTrue("the requests kept running", cancelled.await(5, TimeUnit.SECONDS))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun onlyTheProbesOfComputersThatLeaveStop() = runTest {
+        fun computer(name: String) = TailnetPeer("$name.t.ts.net.", name, "macOS", true, emptyList())
+        val (a, b, c) = listOf(computer("a"), computer("b"), computer("c"))
+        val candidates = MutableStateFlow<List<TailnetPeer>?>(listOf(a, b))
+        val answers = MutableStateFlow<Map<String, RexServer?>>(emptyMap())
+        val replies = listOf(a, b, c).associate { it.dnsName to CompletableDeferred<RexServer?>() }
+        val asked = mutableListOf<String>()
+        val stopped = mutableListOf<String>()
+        val discovery = launch {
+            discoverRex(candidates, answers) { peer ->
+                asked += peer.hostName
+                try {
+                    replies.getValue(peer.dnsName).await()
+                } catch (e: CancellationException) {
+                    stopped += peer.hostName
+                    throw e
+                }
+            }
+        }
+        runCurrent()
+        assertEquals(listOf("a", "b"), asked)
+
+        candidates.value = listOf(a, c)
+        runCurrent()
+        assertEquals(listOf("b"), stopped)
+        assertEquals(listOf("a", "b", "c"), asked)
+
+        val rex = RexServer("a", "a.t.ts.net")
+        replies.getValue(a.dnsName).complete(rex)
+        replies.getValue(c.dnsName).complete(null)
+        runCurrent()
+        assertEquals(mapOf(a.dnsName to rex, c.dnsName to null), answers.value)
+
+        // A computer that comes back is asked again, and those with an answer are not.
+        candidates.value = listOf(a, b, c)
+        runCurrent()
+        assertEquals(listOf("a", "b", "c", "b"), asked)
+
+        // While the node does not run, no probe runs, and the answers stay.
+        candidates.value = null
+        runCurrent()
+        assertEquals(listOf("b", "b"), stopped)
+        assertEquals(mapOf(a.dnsName to rex, c.dnsName to null), answers.value)
+        discovery.cancel()
     }
 }
