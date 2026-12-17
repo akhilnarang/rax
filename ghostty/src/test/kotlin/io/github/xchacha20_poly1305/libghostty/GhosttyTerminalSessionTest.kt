@@ -86,48 +86,33 @@ class GhosttyTerminalSessionTest {
     }
 
     @Test
-    fun backgroundResizesEndAtTheLastSizeBeforeTheTransportGetsIt() {
-        // One thread stands in for the main thread, so the session's main thread work stays on it.
-        val executor = Executors.newSingleThreadExecutor()
-        val main = executor.asCoroutineDispatcher()
-        Dispatchers.setMain(main)
-        try {
-            runBlocking(main) {
-                val session = GhosttyTerminalSession(GhosttyTerminalSession.Options(columns = 80, rows = 24))
-                try {
-                    val events = mutableListOf<String>()
-                    session.transport = object : GhosttyTerminalSession.Transport {
-                        override fun sendInput(data: ByteArray) {}
+    fun backgroundResizesEndAtTheLastSizeBeforeTheTransportGetsIt() = onMainThread { session, holdTerminal ->
+        val events = mutableListOf<String>()
+        session.transport = object : GhosttyTerminalSession.Transport {
+            override fun sendInput(data: ByteArray) {}
 
-                        override fun sendResize(columns: Int, rows: Int, widthPixels: Int, heightPixels: Int) {
-                            val grid = GhosttyRenderState()
-                            session.withTerminal { grid.update(it) }
-                            events += "resize ${columns}x$rows, terminal ${grid.columns}x${grid.rows}"
-                        }
-
-                        override fun close() {}
-                    }
-                    repeat(500) { session.feed("line $it\r\n") }
-                    val resized = CompletableDeferred<Unit>()
-                    session.resizeInBackground(40, 24, 9, 18) {}
-                    session.resizeInBackground(60, 30, 9, 18) { resized.complete(Unit) }
-                    assertTrue(session.isResizing)
-                    resized.await()
-                    assertFalse(session.isResizing)
-                    assertEquals(listOf("resize 60x30, terminal 60x30"), events)
-
-                    // Rows alone rewrap nothing, so they resize at once.
-                    session.resizeInBackground(60, 20, 9, 18) {}
-                    assertFalse(session.isResizing)
-                } finally {
-                    session.close()
-                    // Lets the close run on the main thread before it stops.
-                    yield()
-                }
+            override fun sendResize(columns: Int, rows: Int, widthPixels: Int, heightPixels: Int) {
+                val grid = GhosttyRenderState()
+                session.withTerminal { grid.update(it) }
+                events += "resize ${columns}x$rows, terminal ${grid.columns}x${grid.rows}"
             }
-        } finally {
-            executor.shutdown()
+
+            override fun close() {}
         }
+        // The first resize waits for the terminal, so the second size comes while it is under way.
+        val release = holdTerminal()
+        val resized = CompletableDeferred<Unit>()
+        session.resizeInBackground(40, 24, 9, 18) {}
+        session.resizeInBackground(60, 30, 9, 18) { resized.complete(Unit) }
+        assertTrue(session.isResizing)
+        release.countDown()
+        resized.await()
+        assertFalse(session.isResizing)
+        assertEquals(listOf("resize 60x30, terminal 60x30"), events)
+
+        // Rows alone rewrap nothing, so they resize at once.
+        session.resizeInBackground(60, 20, 9, 18) {}
+        assertFalse(session.isResizing)
     }
 
     @Test
