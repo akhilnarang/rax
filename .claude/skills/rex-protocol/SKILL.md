@@ -78,6 +78,13 @@ connected Rex cannot do.
   down. Rex sets `updated_at` on every report, so a program that reports the same wait again while
   Rax has no connection alerts again. `Alert.Notification` comes from `desktop_notification`
   (OSC 9 and similar).
+- The app's `Alerts` posts a wait while Rax is out of sight or shows another pane, and holds it
+  while Rax shows Home or another screen without panes, since Home lists the waits. It posts a
+  program's own notification unless its pane is on screen, and takes it away once that pane comes
+  on screen or background alerts turn off. A lock screen that hides sensitive content shows only
+  each alert's host and "A program needs you" or "A program sent a notification". A notification
+  opens its pane through the activity-alias `.OpenPane`, which is not exported, and `MainActivity`
+  ignores `OPEN_PANE` from any other component.
 
 ## Reconnect and resume
 

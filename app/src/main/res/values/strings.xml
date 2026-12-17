@@ -38,6 +38,8 @@
     <string name="host_server_newer">This Rex is newer than Rax. Everything Rax shows works, and a Rax update can add what is new.</string>
     <string name="channel_alerts">Programs that need you</string>
     <string name="channel_service">Background connection</string>
+    <string name="alert_public_waiting">A program needs you</string>
+    <string name="alert_public_notification">A program sent a notification</string>
     <string name="service_title">Background alerts are on</string>
     <string name="service_text">Rax tells you when a program needs you.</string>
     <string name="tailscale_title">Tailscale</string>

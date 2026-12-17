@@ -10,7 +10,6 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
-import de.uditkaro.rax.MainActivity
 import de.uditkaro.rax.R
 import de.uditkaro.rax.data.Host
 import de.uditkaro.rax.rex.Alert
@@ -27,9 +26,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Turns what Rex reports into notifications while Rax is out of sight, or while the user looks at
- * another pane: a program that starts to wait for the user, or a desktop notification a program
- * sent. A waiting notification goes away by itself once the program stops waiting.
+ * Turns what Rex reports into notifications: a program that starts to wait for the user, while Rax is
+ * out of sight or the user looks at another pane, and a desktop notification a program sent, unless
+ * its pane is on screen. A waiting notification goes away by itself once the program stops waiting,
+ * and a program's own notification once its pane comes on screen.
  */
 class Alerts(
     private val app: Application,
@@ -85,10 +85,14 @@ class Alerts(
         }
     }
 
-    /** [screen] shows these panes of one host, the ones the user is looking at. Call on the main thread. */
+    /**
+     * [screen] shows these panes of one host, the ones the user is looking at. Their programs' own
+     * notifications go, since nothing else would take them away. Call on the main thread.
+     */
     fun panesOnScreen(screen: Any, hostId: String, blockIds: Set<String>) {
         onScreenOwner = screen
         onScreen = hostId to blockIds
+        blockIds.forEach { manager.cancel(tag(hostId, it), ID_NOTIFICATION) }
     }
 
     /**
@@ -116,7 +120,7 @@ class Alerts(
     private fun post(host: Host, alert: Alert, silent: Boolean = false) {
         if (enabled.value != true) return
         val inUse = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-        if (!postsNow(inUse, onScreen, host.id to alert.blockId)) {
+        if (!postsNow(inUse, onScreen, host.id to alert.blockId, waits = alert is Alert.Waiting)) {
             if (alert is Alert.Waiting) held += host.id to alert.blockId
             return
         }
@@ -137,6 +141,13 @@ class Alerts(
             is Alert.Waiting -> name to waitingText(app.resources, alert.record)
             is Alert.Notification -> alert.title.ifBlank { name } to alert.body
         }
+        // What a lock screen that hides sensitive content shows: the host, and no text from the pane or its program.
+        val publicVersion = NotificationCompat.Builder(app, CHANNEL_ALERTS)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(host.name)
+            .setContentText(app.getString(if (alert is Alert.Waiting) R.string.alert_public_waiting else R.string.alert_public_notification))
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .build()
         val notification = NotificationCompat.Builder(app, CHANNEL_ALERTS)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
@@ -147,6 +158,7 @@ class Alerts(
             .setAutoCancel(true)
             .setSilent(silent)
             .setContentIntent(openPane(host, alert, state))
+            .setPublicVersion(publicVersion)
             .build()
         val tag = tag(host.id, alert.blockId)
         manager.notify(tag, if (alert is Alert.Waiting) ID_WAITING else ID_NOTIFICATION, notification)
@@ -172,8 +184,9 @@ class Alerts(
         }
     }
 
+    /** Takes away every alert, programs' own notifications too. */
     private fun withdrawAll() {
-        for ((hostId, blocks) in shown) blocks.forEach { manager.cancel(tag(hostId, it), ID_WAITING) }
+        cancelAlerts { false }
         shown.clear()
         held.clear()
     }
@@ -181,19 +194,21 @@ class Alerts(
     /** Takes away the notifications of hosts the user removed. */
     private fun forgetRemoved(hosts: List<Host>) {
         val ids = hosts.map { it.id }.toSet()
-        for (n in manager.activeNotifications) {
-            if (n.id != ID_WAITING && n.id != ID_NOTIFICATION) continue
-            val (hostId, _) = paneOf(n.tag) ?: continue
-            if (hostId !in ids) manager.cancel(n.tag, n.id)
-        }
+        cancelAlerts { it in ids }
         shown.keys.retainAll(ids)
         held.removeAll { it.first !in ids }
+    }
+
+    /** Cancels the alerts in the shade whose host [keep] does not keep. */
+    private fun cancelAlerts(keep: (hostId: String) -> Boolean) {
+        for ((tag, id) in alertsToCancel(manager.activeNotifications.map { it.tag to it.id }, keep)) manager.cancel(tag, id)
     }
 
     private fun openPane(host: Host, alert: Alert, state: HostState?): PendingIntent {
         val windowId = state?.session(alert.sessionId)?.view?.tabs
             ?.firstOrNull { w -> w.allBlocks.any { it.id == alert.blockId } }?.id
-        val intent = Intent(app, MainActivity::class.java)
+        // The alias is not exported, so only Rax's own notifications open a pane.
+        val intent = Intent().setClassName(app, OPEN_PANE_ACTIVITY)
             .setAction(ACTION_OPEN_PANE)
             .putExtra(EXTRA_HOST, host.id)
             .putExtra(EXTRA_SESSION, alert.sessionId)
@@ -210,31 +225,46 @@ class Alerts(
 
     private fun tag(hostId: String, blockId: String) = "$hostId/$blockId"
 
-    /** The host and pane IDs in a notification [tag]. */
-    private fun paneOf(tag: String?): Pair<String, String>? {
-        if (tag == null || '/' !in tag) return null
-        return tag.substringBeforeLast('/') to tag.substringAfterLast('/')
-    }
-
     companion object {
         /**
          * Whether an alert for [pane], a host ID and a block ID, is posted now, or held back because the
-         * user sees it in Rax: Home lists the panes that wait, and a pane on screen shows its own state.
+         * user sees it in Rax: a pane on screen shows its own state, and Home lists the panes that wait,
+         * which [waits] says this alert is about. A program's own notification shows nowhere else in Rax.
          * [onScreen] is a host ID and the IDs of its blocks on screen.
          */
-        internal fun postsNow(inUse: Boolean, onScreen: Pair<String, Set<String>>?, pane: Pair<String, String>): Boolean =
-            !inUse || (onScreen != null && !(onScreen.first == pane.first && pane.second in onScreen.second))
+        internal fun postsNow(inUse: Boolean, onScreen: Pair<String, Set<String>>?, pane: Pair<String, String>, waits: Boolean): Boolean = when {
+            !inUse -> true
+            onScreen == null -> !waits
+            else -> !(onScreen.first == pane.first && pane.second in onScreen.second)
+        }
+
+        /** The alerts among [active] notifications, as tag and ID, whose host [keep] does not keep. Other notifications stay. */
+        internal fun alertsToCancel(active: List<Pair<String?, Int>>, keep: (hostId: String) -> Boolean): List<Pair<String, Int>> =
+            active.mapNotNull { (tag, id) ->
+                if (tag == null || id != ID_WAITING && id != ID_NOTIFICATION) return@mapNotNull null
+                val (hostId, _) = paneOf(tag) ?: return@mapNotNull null
+                if (keep(hostId)) null else tag to id
+            }
+
+        /** The host and pane IDs in a notification [tag]. */
+        private fun paneOf(tag: String?): Pair<String, String>? {
+            if (tag == null || '/' !in tag) return null
+            return tag.substringBeforeLast('/') to tag.substringAfterLast('/')
+        }
 
         const val CHANNEL_ALERTS = "alerts"
         const val CHANNEL_SERVICE = "connection"
         const val ACTION_OPEN_PANE = "de.uditkaro.rax.OPEN_PANE"
+
+        /** The activity-alias in the manifest that notifications open panes through. */
+        const val OPEN_PANE_ACTIVITY = "de.uditkaro.rax.OpenPane"
         const val EXTRA_HOST = "host"
         const val EXTRA_SESSION = "session"
         const val EXTRA_WINDOW = "window"
         const val EXTRA_BLOCK = "block"
 
         // One of each per pane, so a program's own notification does not replace its waiting one.
-        private const val ID_WAITING = 1
-        private const val ID_NOTIFICATION = 2
+        internal const val ID_WAITING = 1
+        internal const val ID_NOTIFICATION = 2
     }
 }

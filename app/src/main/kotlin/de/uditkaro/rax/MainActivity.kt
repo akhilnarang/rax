@@ -160,6 +160,9 @@ class MainActivity : ComponentActivity() {
 
     private fun paneOf(intent: Intent?): Screen.Terminal? {
         if (intent?.action != Alerts.ACTION_OPEN_PANE) return null
+        // MainActivity is exported for the launcher, so only an intent that came through the alias, which no
+        // other app can start, opens a pane.
+        if (intent.component?.className != Alerts.OPEN_PANE_ACTIVITY) return null
         // Opening Rax from recents repeats the intent that started its task, which can be an old notification's.
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return null
         val host = intent.getStringExtra(Alerts.EXTRA_HOST) ?: return null

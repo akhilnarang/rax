@@ -38,6 +38,12 @@
             </intent-filter>
         </activity>
 
+        <!-- Notifications open a pane through this alias. It is not exported, so another app cannot open a pane. -->
+        <activity-alias
+            android:name=".OpenPane"
+            android:exported="false"
+            android:targetActivity=".MainActivity" />
+
         <service
             android:name=".connection.AlertService"
             android:exported="false"
