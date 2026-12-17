@@ -12,6 +12,7 @@ import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.annotation.StringRes
 import de.uditkaro.rax.R
+import de.uditkaro.rax.rex.HostProxy
 import de.uditkaro.rax.rex.RexException
 import de.uditkaro.rax.rex.RexHost
 import de.uditkaro.rax.rex.UploadFile
@@ -72,7 +73,7 @@ internal class TransferQueue(scope: CoroutineScope) {
  * that started them leaves, and the toast that says how one ended shows wherever the user is. Any terminal screen
  * shows the one under way. Its methods are for the main thread.
  */
-class Transfers(private val app: Application, scope: CoroutineScope) {
+class Transfers(private val app: Application, private val scope: CoroutineScope) {
     private val queue = TransferQueue(CoroutineScope(scope.coroutineContext + Dispatchers.Main))
     private val current = MutableStateFlow<Transfer?>(null)
 
@@ -122,6 +123,7 @@ class Transfers(private val app: Application, scope: CoroutineScope) {
                 open = { file ->
                     name = file.name
                     total = file.size
+                    if (!app.hasRoomFor(total)) throw NoSpace()
                     app.newDownload(name).also { saving = it }.stream
                 },
                 progress = { read -> current.value = Transfer(name, 1, read, total, incoming = true) },
@@ -140,6 +142,66 @@ class Transfers(private val app: Application, scope: CoroutineScope) {
         }
     }
 
+    /**
+     * Saves [file], which a page in the browser offers, to the phone's Downloads. The request leaves from the
+     * computer of [rex] through a proxy of its own, whose tunnels are in session [sessionId], so the download goes on
+     * after the browser closes.
+     */
+    fun fetch(rex: RexHost, sessionId: String, file: PageFile) = queue.add {
+        var saving: PendingDownload? = null
+        var proxy: HostProxy? = null
+        try {
+            current.value = Transfer(file.name, 1, 0, 0, incoming = true)
+            val through = HostProxy.open(rex, sessionId, scope).also { proxy = it }
+            val client = pageClient(through.port, through.user, through.password, file.cookies)
+            try {
+                client.newCall(file.request()).await { response ->
+                    if (!response.isSuccessful) throw IOException("HTTP ${response.code} for ${file.name}")
+                    val total = response.body.contentLength().coerceAtLeast(0)
+                    if (!app.hasRoomFor(total)) throw NoSpace()
+                    app.newDownload(file.name).also { saving = it }.stream.use { out ->
+                        val buffer = ByteArray(64 * 1024)
+                        val input = response.body.byteStream()
+                        var read = 0L
+                        var checked = 0L
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            out.write(buffer, 0, n)
+                            read += n
+                            current.value = Transfer(file.name, 1, read, total, incoming = true)
+                            // A page can send more than it said, or go on without end.
+                            if (read - checked >= SPACE_CHECK_BYTES) {
+                                checked = read
+                                if (!app.hasRoomFor(0)) throw NoSpace()
+                            }
+                        }
+                    }
+                }
+            } finally {
+                client.connectionPool.evictAll()
+            }
+            val saved = withContext(Dispatchers.IO) { saving?.publish() } ?: file.name
+            saving = null
+            Toast.makeText(app, app.getString(R.string.receive_saved, saved), Toast.LENGTH_SHORT).show()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Couldn't get a page's file", e)
+            toast(receiveFailure(e))
+        } finally {
+            current.value = null
+            withContext(NonCancellable + Dispatchers.IO) {
+                try {
+                    saving?.discard()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Couldn't remove a part of a file", e)
+                }
+                proxy?.close()
+            }
+        }
+    }
+
     /** Stops the transfer under way and those waiting. Rex then types nothing and keeps nothing of a send. */
     fun stop() = queue.stop()
 
@@ -147,8 +209,24 @@ class Transfers(private val app: Application, scope: CoroutineScope) {
 
     private companion object {
         const val TAG = "Transfers"
+
+        /** How often a download from a page looks at the space that is left. */
+        const val SPACE_CHECK_BYTES = 8L * 1024 * 1024
     }
 }
+
+/** The phone's storage has too little room for a file. */
+internal class NoSpace : IOException("not enough space")
+
+/** Whether the phone's shared storage has room for [bytes] more and [SPACE_RESERVE] to spare. */
+internal fun Context.hasRoomFor(bytes: Long): Boolean {
+    // On the volume of Downloads. Without it, saving fails by itself.
+    val usable = getExternalFilesDir(null)?.usableSpace ?: return true
+    return usable - bytes >= SPACE_RESERVE
+}
+
+/** The space a download leaves free, so the phone still works once the file is saved. */
+private const val SPACE_RESERVE = 64L * 1024 * 1024
 
 /** What a toast says about a send of [count] files that failed with [e], or before Rex took it when [e] is null. */
 @StringRes
@@ -163,6 +241,7 @@ internal fun sendFailure(e: Exception?, count: Int): Int = when {
 /** What a toast says about a file from the computer that did not arrive because of [e]. */
 @StringRes
 internal fun receiveFailure(e: Exception): Int = when {
+    e is NoSpace -> R.string.receive_no_space
     e is RexException && e.replyLost -> R.string.action_failed_offline
     // No such file, or a link that leads nowhere.
     e is RexException && e.code == "not_found" -> R.string.receive_not_found

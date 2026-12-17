@@ -241,15 +241,15 @@ to compare with the computer's own. A tap on one asks before Rax forgets it.
   is. Folders come first, and hidden entries last in a quieter colour, so they can be picked
   without a setting to show them. A tap on a file saves it to the phone's Downloads, with the same
   pill, and a toast says when it is saved, or why it is not: the file is gone, Rex may not read it,
-  or the computer can't be reached. A folder that does not load says why in place of its entries:
+  the phone has too little space, or the computer can't be reached. A folder that does not load says why in place of its entries:
   the computer can't be reached, with Retry, and the folder loads by itself once it is back; the
   pane closed; or the folder can't be opened, with Retry. The header then names that folder.
 - Transfers run in the app's scope (`Transfers` in `AppGraph`), one after another, so they go on
   when the terminal screen closes, and the toast that says how one ended shows wherever the user
-  is. Every terminal screen shows the pill of the transfer under way. Its button stops that
-  transfer and those that wait. The circle spins without a fill while
-  the size is unknown, or when more bytes came than the size Rex gave, as for a file that grows
-  while Rex reads it.
+  is. Every terminal screen and the browser show the pill of the transfer under way. Its button
+  stops that transfer and those that wait. The circle spins without a fill while the size is
+  unknown, or when more bytes came than the size Rex gave, as for a file that grows while Rex
+  reads it.
 - A long press on a web link offers Open on host network next to Open link. It opens the page in
   Rax's own browser, whose requests leave from the computer, so `localhost` and names that only the
   computer's network knows load. The browser has the address, Reload and Close, and nothing else.
@@ -257,8 +257,11 @@ to compare with the computer's own. A tap on one asks before Rax forgets it.
   Retry. A certificate the phone does not trust asks before the page opens, because development
   servers often have one that only the computer trusts. A site's own sign-in, such as a router's,
   asks for a user and a password in a dialog. Only a challenge with the proxy's realm from the
-  proxy's address gets the proxy's password. A file field opens the document picker. Links that
-  download a file do nothing.
+  proxy's address gets the proxy's password. A file field opens the document picker. A link to a
+  file that the page offers for saving, or that the WebView cannot show, saves it to the phone's
+  Downloads like a file from Get files, with the pill and the toast. The file keeps the name its
+  server gives, and the request carries the page's cookies. A file that the page makes itself, at
+  a `blob:` or `data:` address, cannot be saved, and a toast says so.
 - Each host's pages have their own cookies, storage, cache and service workers, so one computer's
   `localhost` does not get what another's stored (`BrowserData`). A WebView with profiles keeps a
   profile per host, and removing a host deletes its profile. An older WebView has one set of data

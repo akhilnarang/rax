@@ -50,7 +50,7 @@ alerts are on, which runs a foreground service.
 
 A web link in a pane can open in Rax's own browser, a WebView whose requests go through a
 `HostProxy` and leave from the computer, so the computer's `localhost` and the names of its network
-load on the phone.
+load on the phone. A file that a page offers is saved to the phone's Downloads through such a proxy.
 
 A host with an `ssh://` address gets an `SshLink`: one SSH connection that carries the control
 WebSocket and each pane's data WebSocket as separate channels to Rex's socket on the computer, the

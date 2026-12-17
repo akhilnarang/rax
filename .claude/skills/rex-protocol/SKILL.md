@@ -284,7 +284,11 @@ computer, for the browser behind "Open on host network". Details of the blocks a
   connection, a little longer than Rex keeps a dropped client, and closes the tunnels with its
   label, also those whose dial it cancelled. When it starts, it closes tunnels of earlier proxies
   in the session that no client owns, or that this client owns because the connection was down
-  when that proxy closed.
+  when that proxy closed. A proxy that is open in the app keeps its tunnels (`isLeftTunnel`).
+- A file that a page offers is fetched by `Transfers.fetch` with an OkHttp client through a proxy
+  of its own in the same session, so the download goes on after the browser closes, while the
+  browser's proxy is open too. The client gives the password only to the proxy's challenge, and
+  reads the page's cookies for each address it asks, also after a redirect.
 
 ## Rex's built-in Tailscale
 

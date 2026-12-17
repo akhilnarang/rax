@@ -9,6 +9,7 @@ import android.view.ViewGroup
 import android.webkit.HttpAuthHandler
 import android.webkit.MimeTypeMap
 import android.webkit.SslErrorHandler
+import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -16,6 +17,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -62,6 +64,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
@@ -85,6 +88,10 @@ import de.uditkaro.rax.theme.Rax
 import de.uditkaro.rax.theme.RaxType
 import de.uditkaro.rax.ui.components.IconAction
 import de.uditkaro.rax.ui.components.PrimaryButton
+import de.uditkaro.rax.ui.terminal.PageFile
+import de.uditkaro.rax.ui.terminal.TransferPill
+import de.uditkaro.rax.ui.terminal.Transfers
+import de.uditkaro.rax.ui.terminal.pageFileName
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
@@ -166,6 +173,22 @@ class BrowserViewModel(app: Application, val hostId: String, private val session
         }
     }
 
+    /** The app's file transfers, which show a download that is under way. */
+    val transfers: Transfers get() = graph.transfers
+
+    /**
+     * Saves the file at [url], which a page offers, to the phone's Downloads. Returns false for a file that only the
+     * page itself has, such as one at a `blob:` address.
+     */
+    fun download(url: String, userAgent: String?, contentDisposition: String?, mimeType: String?, referer: String?): Boolean {
+        val live = live ?: return false
+        if (Uri.parse(url).scheme?.lowercase() !in WEB_SCHEMES) return false
+        val cookies = BrowserData.cookieManager(hostId)
+        val name = pageFileName(url, contentDisposition, mimeType) { address, type -> URLUtil.guessFileName(address, null, type) }
+        graph.transfers.fetch(live.rex, sessionId, PageFile(url, name, userAgent, referer) { cookies.getCookie(it) })
+        return true
+    }
+
     /** The screen left sight. If it stays out of sight, the proxy closes, which ends the page's connections. */
     fun onHidden() {
         closing?.cancel()
@@ -241,6 +264,7 @@ fun BrowserScreen(vm: BrowserViewModel, url: String, onClose: () -> Unit) {
     }
     val pickOne = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { chosen(listOfNotNull(it)) }
     val pickMany = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { chosen(it) }
+    val context = LocalContext.current
 
     BackHandler(enabled = canGoBack) {
         giveUp()
@@ -327,6 +351,11 @@ fun BrowserScreen(vm: BrowserViewModel, url: String, onClose: () -> Unit) {
                                 choosing = callback.takeIf { opened }
                                 opened
                             },
+                            onDownload = { file, userAgent, contentDisposition, mimeType ->
+                                if (!vm.download(file, userAgent, contentDisposition, mimeType, referer = web?.url)) {
+                                    Toast.makeText(context, R.string.browser_download_unsupported, Toast.LENGTH_SHORT).show()
+                                }
+                            },
                         ).apply {
                             if (vm.clearCache) clearCache(true)
                             loadUrl(url)
@@ -360,6 +389,7 @@ fun BrowserScreen(vm: BrowserViewModel, url: String, onClose: () -> Unit) {
                 }
                 null -> {}
             }
+            TransferPill(vm.transfers, Modifier.align(Alignment.BottomCenter).padding(horizontal = 72.dp, vertical = 12.dp))
         }
     }
 
@@ -466,6 +496,7 @@ private fun newWebView(
     onTrouble: (Trouble?) -> Unit,
     onSignIn: (SignIn) -> Unit,
     onChooseFiles: (ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams) -> Boolean,
+    onDownload: (url: String, userAgent: String?, contentDisposition: String?, mimeType: String?) -> Unit,
 ): WebView = WebView(context).apply {
     // Before anything else, so the page's cookies and storage are the host's own from the start.
     BrowserData.useProfile(this, hostId)
@@ -476,6 +507,8 @@ private fun newWebView(
     settings.loadWithOverviewMode = true
     settings.builtInZoomControls = true
     settings.displayZoomControls = false
+    // A link to a file that the page offers for saving, or that the WebView cannot show.
+    setDownloadListener { url, userAgent, contentDisposition, mimeType, _ -> onDownload(url, userAgent, contentDisposition, mimeType) }
     // The address the page itself is loading, which a certificate problem is compared with.
     val mainFrame = AtomicReference<String?>()
     webChromeClient = object : WebChromeClient() {

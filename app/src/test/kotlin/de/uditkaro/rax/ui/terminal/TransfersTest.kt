@@ -41,6 +41,7 @@ class TransfersTest {
         assertEquals(R.string.receive_denied, receiveFailure(RexException("bad_request", 400, "permission denied")))
         assertEquals(R.string.receive_failed, receiveFailure(RexException("internal", 500, "broke")))
         assertEquals(R.string.receive_failed, receiveFailure(IOException("Downloads took no file")))
+        assertEquals(R.string.receive_no_space, receiveFailure(NoSpace()))
     }
 
     @Test

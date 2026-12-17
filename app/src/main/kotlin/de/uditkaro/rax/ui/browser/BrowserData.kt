@@ -35,6 +35,10 @@ internal object BrowserData {
         WebViewCompat.setProfile(web, name)
     }
 
+    /** The cookies of the pages of [hostId], which any thread may then read. Call it on the main thread. */
+    fun cookieManager(hostId: String): CookieManager =
+        if (separate) ProfileStore.getInstance().getOrCreateProfile(profileName(hostId)).cookieManager else CookieManager.getInstance()
+
     /**
      * Without profiles, clears the cookies and storage that another host's pages left, before the browser opens
      * for [hostId]. Returns true when the WebView must also clear its cache before it loads a page.
