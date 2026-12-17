@@ -93,7 +93,7 @@ class Updater(private val app: Application, private val scope: CoroutineScope) {
         scope.launch(Dispatchers.IO) {
             val installer = app.packageManager.packageInstaller
             // A session left over from an earlier try, abandoned or cut short, still holds its space.
-            installer.mySessions.forEach { runCatching { installer.abandonSession(it.sessionId) } }
+            installer.mySessions.forEach { abandon(installer, it.sessionId) }
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
                 setAppPackageName(app.packageName)
                 setSize(release.size)
@@ -114,9 +114,17 @@ class Updater(private val app: Application, private val scope: CoroutineScope) {
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Couldn't download preview ${release.number}", e)
-                sessionId?.let { runCatching { installer.abandonSession(it) } }
+                sessionId?.let { abandon(installer, it) }
                 _state.value = UpdateState.Available(release, Failure.Download)
             }
+        }
+    }
+
+    /** Frees an install session's space. A session that is gone already throws, and that changes nothing. */
+    private fun abandon(installer: PackageInstaller, sessionId: Int) {
+        try {
+            installer.abandonSession(sessionId)
+        } catch (_: Exception) {
         }
     }
 

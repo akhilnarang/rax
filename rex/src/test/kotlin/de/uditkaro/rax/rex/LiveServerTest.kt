@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -144,7 +145,7 @@ class LiveServerTest {
             var read = 0L
             host.download(sessionId, blockId, remoteChild(listed.path, "big file.bin"), { file = it; out }) { read = it }
             assertEquals("big file.bin", file!!.name)
-            assertEquals(big.size.toLong(), file!!.size)
+            assertEquals(big.size.toLong(), file.size)
             assertEquals(big.size.toLong(), read)
             assertTrue(big.contentEquals(out.toByteArray()))
 
@@ -210,7 +211,7 @@ class LiveServerTest {
             val body = "x".repeat(200_000)
             val posted = browser.newCall(
                 okhttp3.Request.Builder().url("http://127.0.0.1:${origin.port}/post")
-                    .post(okhttp3.RequestBody.create(null, body.toByteArray())).build(),
+                    .post(body.toByteArray().toRequestBody()).build(),
             ).execute().use { it.body.string() }
             assertEquals("POST /post $body", posted)
 

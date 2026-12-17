@@ -30,6 +30,7 @@ import org.junit.Test
 
 class HomeMappingTest {
     /** Returns each string's resource ID as its text, so tests can tell which one was picked. */
+    @Suppress("DEPRECATION") // Android has no other way to make a Resources outside an app.
     private val r = object : Resources(null as AssetManager?, null as DisplayMetrics?, null as Configuration?) {
         override fun getString(id: Int): String = "#$id"
         override fun getString(id: Int, vararg formatArgs: Any?): String = "#$id"

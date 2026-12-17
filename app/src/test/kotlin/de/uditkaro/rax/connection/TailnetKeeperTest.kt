@@ -7,6 +7,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -78,7 +79,7 @@ class TailnetKeeperTest {
     fun holdingReleasesWhenTheBlockEnds() = runTest {
         val keeper = keeper()
         hostsNeed.value = false
-        runCatching { keeper.holding { runCurrent(); throw IllegalStateException() } }
+        assertTrue(runCatching { keeper.holding { runCurrent(); throw IllegalStateException() } }.isFailure)
         advanceTimeBy(1_001)
         assertEquals(listOf("start", "stop"), calls)
     }

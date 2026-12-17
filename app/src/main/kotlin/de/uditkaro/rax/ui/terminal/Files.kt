@@ -14,7 +14,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,6 +43,7 @@ import de.uditkaro.rax.ui.components.Metrics
 import de.uditkaro.rax.ui.components.RaxIcon
 import de.uditkaro.rax.ui.components.RaxSheet
 import de.uditkaro.rax.ui.components.RowBase
+import de.uditkaro.rax.ui.components.rememberRaxSheetState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -56,7 +56,7 @@ import kotlinx.coroutines.launch
 fun FilesSheet(vm: TerminalViewModel, blockId: String, onDismiss: () -> Unit) {
     val c = Rax.colors
     val rex = vm.live?.rex ?: return
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheet = rememberRaxSheetState()
     val scope = rememberCoroutineScope()
 
     // The folder to show. An empty path is the folder of the pane's program.

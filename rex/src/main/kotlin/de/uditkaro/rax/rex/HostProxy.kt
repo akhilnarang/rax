@@ -74,7 +74,7 @@ class HostProxy private constructor(private val host: RexHost, private val sessi
     private val tunnels = HashMap<Target, Tunnel>()
 
     init {
-        scope.launch { runCatching { closeLeftovers() } }
+        scope.launch { quietly { closeLeftovers() } }
         scope.launch {
             while (true) {
                 val socket = try {
@@ -98,8 +98,8 @@ class HostProxy private constructor(private val host: RexHost, private val sessi
 
     /** Stops the proxy, ends its connections and closes its tunnels on the computer. */
     suspend fun close() = withContext(NonCancellable + Dispatchers.IO) {
-        runCatching { server.close() }
-        sockets.forEach { runCatching { it.close() } }
+        quietly { server.close() }
+        sockets.forEach { quietly { it.close() } }
         scope.coroutineContext.job.cancelAndJoin()
         val left = lock.withLock { tunnels.values.toList().also { tunnels.clear() } }
         if (left.isEmpty()) return@withContext
@@ -152,7 +152,7 @@ class HostProxy private constructor(private val host: RexHost, private val sessi
                         // The far end has sent all it has, and the browser can still send.
                         if (stream.closeCode == null && answer?.broken != true) socket.shutdownOutput() else socket.close()
                     } catch (_: IOException) {
-                        runCatching { socket.close() }
+                        quietly { socket.close() }
                     }
                 }
                 val input = socket.getInputStream()
@@ -255,7 +255,7 @@ class HostProxy private constructor(private val host: RexHost, private val sessi
     }
 
     private suspend fun closeBlock(block: String) {
-        runCatching {
+        quietly {
             host.client.call("block.close", buildJsonObject { put("session_id", sessionId); put("block_id", block) })
         }
     }

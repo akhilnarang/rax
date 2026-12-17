@@ -131,7 +131,7 @@ class Alerts(
         // The tab's name as Home shows it, which tells apart several programs that wait.
         val tabTitle = session?.view?.tabs?.withIndex()
             ?.firstOrNull { (_, w) -> w.allBlocks.any { it.id == alert.blockId } }
-            ?.let { (i, w) -> tabRow(app.resources, host.id, alert.sessionId, sessionName, w, i, state?.blocks.orEmpty(), alert.blockId)?.title }
+            ?.let { (i, w) -> tabRow(app.resources, host.id, alert.sessionId, sessionName, w, i, state.blocks, alert.blockId)?.title }
         val name = tabTitle ?: program ?: host.name
         val (title, text) = when (alert) {
             is Alert.Waiting -> name to waitingText(app.resources, alert.record)

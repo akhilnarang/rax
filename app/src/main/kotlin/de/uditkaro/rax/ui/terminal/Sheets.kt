@@ -7,7 +7,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,6 +28,7 @@ import de.uditkaro.rax.ui.components.RaxIcon
 import de.uditkaro.rax.ui.components.RenameDialog
 import de.uditkaro.rax.ui.components.RowBase
 import de.uditkaro.rax.ui.components.SectionHeader
+import de.uditkaro.rax.ui.components.rememberRaxSheetState
 import de.uditkaro.rax.ui.runAction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -54,7 +54,7 @@ fun ActionsSheet(
 ) {
     val c = Rax.colors
     val rex = vm.live?.rex ?: return
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheet = rememberRaxSheetState()
     var pending by remember { mutableStateOf<Pending?>(null) }
     val sid = vm.sessionId
     val tabs = vm.host.value?.session(sid)?.view?.tabs.orEmpty()

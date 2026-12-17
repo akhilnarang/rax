@@ -1,8 +1,9 @@
 package de.uditkaro.rax.ui.terminal
 
 import android.text.format.Formatter
-import android.view.View
+import android.view.Window
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -73,7 +74,6 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -87,7 +87,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -142,8 +142,8 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
     terminalState.fontSizeRangeSp = Settings.FONT_SIZES
     // Images from the keyboard, and files pasted from the clipboard, go to the computer.
     terminalState.onReceiveContent = { vm.send(listOf(it.uri), it.release) }
-    val rootView = LocalView.current
-    val hideKeyboard: () -> Unit = { terminalState.hideKeyboard(rootView) }
+    val window = LocalActivity.current?.window
+    val hideKeyboard: () -> Unit = { terminalState.hideKeyboard(window) }
 
     var actions by remember { mutableStateOf(false) }
     var moreKeys by remember { mutableStateOf(false) }
@@ -703,9 +703,9 @@ private fun Modifier.placedIf(placed: Boolean) = layout { measurable, constraint
 }
 
 /** Hides the keyboard, and ends the terminal's input session, which keeps it from coming back by itself when Rax returns. */
-internal fun GhosttyTerminalState.hideKeyboard(root: View) {
+internal fun GhosttyTerminalState.hideKeyboard(window: Window?) {
     hideKeyboard()
-    ViewCompat.getWindowInsetsController(root)?.hide(WindowInsetsCompat.Type.ime())
+    if (window != null) WindowCompat.getInsetsController(window, window.decorView).hide(WindowInsetsCompat.Type.ime())
 }
 
 /** Padding below only, of [pixels], which the layout reads, so it follows the keyboard frame by frame. */

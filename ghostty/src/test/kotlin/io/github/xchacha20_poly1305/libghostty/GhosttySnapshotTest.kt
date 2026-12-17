@@ -1,6 +1,7 @@
 package io.github.xchacha20_poly1305.libghostty
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlin.test.AfterTest
@@ -15,6 +16,7 @@ import kotlin.test.assertNull
  * `rex-snapshot.ghostsnp` is the snapshot Rex sent at the start of a pane's stream, in a pane that ran
  * `rex-snapshot.sh` on an 80×24 screen.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class GhosttySnapshotTest {
 
     // The session posts to the main thread, which a JVM test does not have.

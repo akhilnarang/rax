@@ -181,7 +181,7 @@ class TerminalStream(
                     }
                 }
 
-                val p = parser!!
+                val p = parser
                 var ended = false
                 for (m in inbox) {
                     when (m) {
@@ -359,7 +359,7 @@ class PaneInput(
         val sizing = scope.launch {
             for (size in sizes) {
                 ready()
-                runCatching {
+                quietly {
                     host.client.callBlock(sessionId, blockId, "resize", buildJsonObject {
                         put("columns", size.columns)
                         put("rows", size.rows)
@@ -372,7 +372,7 @@ class PaneInput(
         val theming = scope.launch {
             for (theme in themes) {
                 ready()
-                runCatching {
+                quietly {
                     host.client.callBlock(sessionId, blockId, "set_theme", buildJsonObject {
                         put("foreground", theme.foreground)
                         put("background", theme.background)
@@ -422,13 +422,7 @@ private const val REQUEST_MARGIN = 4096
  * Splits [text] into parts whose JSON string form takes at most [maxBytes] bytes of UTF-8, so a
  * large paste fits Rex's message limit. Parts end on code point boundaries.
  */
-private fun ByteArray.isUtf8(): Boolean =
-    try {
-        decodeToString(throwOnInvalidSequence = true)
-        true
-    } catch (_: CharacterCodingException) {
-        false
-    }
+private fun ByteArray.isUtf8(): Boolean = runCatching { decodeToString(throwOnInvalidSequence = true) }.isSuccess
 
 private fun writeParts(text: String, maxBytes: Int): List<String> {
     val parts = ArrayList<String>(1)

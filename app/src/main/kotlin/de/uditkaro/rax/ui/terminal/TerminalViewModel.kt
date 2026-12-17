@@ -29,11 +29,13 @@ import de.uditkaro.rax.ui.home.waitingPane
 import de.uditkaro.rax.ui.showActionFailed
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -358,8 +360,8 @@ class TerminalViewModel(
     /** Files on their way to the computer or from it, or null. */
     val transfer: StateFlow<Transfer?> = _transfer.asStateFlow()
 
-    /** The parent of each transfer, so Stop ends the one under way and those waiting. */
-    private val transfers = SupervisorJob(viewModelScope.coroutineContext.job)
+    /** Runs each transfer, so Stop ends the one under way and those waiting. */
+    private val transfers = CoroutineScope(viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext.job))
     private var lastTransfer: Job? = null
 
     /**
@@ -375,7 +377,7 @@ class TerminalViewModel(
         }
         val app = getApplication<Application>()
         val before = lastTransfer
-        lastTransfer = viewModelScope.launch(transfers) {
+        lastTransfer = transfers.launch {
             val temps = ArrayList<File>()
             try {
                 before?.join()
@@ -414,7 +416,7 @@ class TerminalViewModel(
         val pane = _target.value?.blockId ?: return
         val app = getApplication<Application>()
         val before = lastTransfer
-        lastTransfer = viewModelScope.launch(transfers) {
+        lastTransfer = transfers.launch {
             var saving: PendingDownload? = null
             try {
                 before?.join()
@@ -448,7 +450,7 @@ class TerminalViewModel(
 
     /** Stops the transfer under way and those waiting. Rex then types nothing and keeps nothing of a send. */
     fun stopTransfers() {
-        transfers.children.forEach { it.cancel() }
+        transfers.coroutineContext.cancelChildren()
     }
 
     private fun sendFailed(e: Exception?, count: Int) {

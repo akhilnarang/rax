@@ -27,8 +27,6 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.selects.onTimeout
-import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
@@ -528,10 +526,7 @@ class RexClient(
         // retryNow() ends the wait.
         when (val wait = retry) {
             null -> waitForUser(me)
-            else -> select {
-                wake.onReceive {}
-                onTimeout(wait) {}
-            }
+            else -> withTimeoutOrNull(wait) { wake.receive() }
         }
     }
 

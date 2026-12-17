@@ -1,5 +1,6 @@
 package de.uditkaro.rax.ui.terminal
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.foundation.background
@@ -47,7 +48,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -106,13 +106,13 @@ fun WideTerminalScreen(
     val theme = activeTheme(s, themes ?: return)
     LaunchedEffect(vm, theme) { vm.setTheme(theme.terminal.toPane(theme.dark)) }
     val font = rememberTerminalFont(graph, s.fontId)
-    val rootView = LocalView.current
+    val window = LocalActivity.current?.window
 
     // Each pane's terminal, by block ID, while the pane is on screen.
     val terminals = remember { mutableStateMapOf<String, GhosttyTerminalState>() }
     // The terminal that gets the keys.
     val terminal = terminals[target?.blockId]
-    val hideKeyboard: () -> Unit = { terminal?.hideKeyboard(rootView) }
+    val hideKeyboard: () -> Unit = { terminal?.hideKeyboard(window) }
 
     var textBox by rememberSaveable { mutableStateOf(false) }
     // The pane whose terminal has the input focus.
