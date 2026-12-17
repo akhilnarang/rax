@@ -85,7 +85,14 @@ After any rule change, test a release build on a device: R8 problems show up onl
 
 ## Preview workflow
 
-`.github/workflows/preview.yml` runs on every push to `main`:
+`.github/workflows/preview.yml` runs on every push to `main`. Its job holds the signing key and a
+token that can publish releases, so each action is pinned to a full commit SHA, with its release in
+a comment after it, and checkout keeps no token in git (`persist-credentials: false`). The publish
+step reaches GitHub with `gh` and `GH_TOKEN`. To move an action to a new release, look up the commit
+of its tag with `gh api repos/<owner>/<repo>/git/ref/tags/<tag>`; when that object is a `tag`, the
+commit is `object.sha` of `gh api repos/<owner>/<repo>/git/tags/<sha>`. `mlugg/setup-zig` (a mirror
+of its Codeberg repository) has no release on Node 24 yet: v2.2.1 runs on Node 20, which GitHub
+marks as deprecated.
 
 1. It installs the SDK packages with `sdkmanager`. The platform package is
    `platforms;android-37.2`, the `compileSdk` of the modules. It reads the NDK version from `gradle/libs.versions.toml`.
