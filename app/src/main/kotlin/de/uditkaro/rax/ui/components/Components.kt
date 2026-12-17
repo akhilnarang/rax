@@ -117,14 +117,14 @@ class GroupScope {
 /** Rows on one card with hairlines between them, inset to where the text starts. */
 @Composable
 fun Group(modifier: Modifier = Modifier, dividerInset: Dp = Metrics.rowPadding, build: GroupScope.() -> Unit) {
+    GroupRows(modifier.padding(horizontal = Metrics.screenPadding).clip(Metrics.groupShape), dividerInset, build)
+}
+
+/** The rows of a [Group] on the card's colour, for a card whose shape and place come from around it. */
+@Composable
+fun GroupRows(modifier: Modifier = Modifier, dividerInset: Dp = Metrics.rowPadding, build: GroupScope.() -> Unit) {
     val rows = GroupScope().apply(build).rows
-    Column(
-        modifier
-            .padding(horizontal = Metrics.screenPadding)
-            .fillMaxWidth()
-            .clip(Metrics.groupShape)
-            .background(Rax.colors.card),
-    ) {
+    Column(modifier.fillMaxWidth().background(Rax.colors.card)) {
         rows.forEachIndexed { i, row ->
             if (i > 0) Hairline(Modifier.padding(start = dividerInset))
             row()

@@ -119,8 +119,9 @@ the line under the title keeps the program and its directory, or shows what the 
 its work. A program that waits shows no dots, because the warning colour already marks its row.
 
 A tap on a session's name folds its tabs away or unfolds them. The tabs shrink and grow from the
-name, the arrow turns, and the rows below follow the edge. While a session folds, those rows have
-their own move animation off (`Folds` in `HomeScreen.kt`), because it would trail behind the edge.
+name, the arrow turns, and the rows below follow the edge, all in the same 200 ms (`foldSpec`), so
+the motion starts and ends in one piece. While a session folds, those rows have their own move
+animation off (`Folds` in `HomeScreen.kt`), because it would trail behind the edge.
 A long press on the name opens the session's menu: New tab, Rename session, Copy session link,
 Move session up and down, and End session. Moving changes the order on the computer, which is the
 same for every device.

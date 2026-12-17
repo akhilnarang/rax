@@ -1,14 +1,15 @@
 package de.uditkaro.rax.ui.home
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.Transition
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.expandVertically
@@ -60,6 +61,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -82,7 +84,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import de.uditkaro.rax.R
 import de.uditkaro.rax.data.Host
@@ -91,6 +92,7 @@ import de.uditkaro.rax.theme.RaxType
 import de.uditkaro.rax.ui.components.ActionRow
 import de.uditkaro.rax.ui.components.ConfirmDialog
 import de.uditkaro.rax.ui.components.Group
+import de.uditkaro.rax.ui.components.GroupRows
 import de.uditkaro.rax.ui.components.Hairline
 import de.uditkaro.rax.ui.components.IconAction
 import de.uditkaro.rax.ui.components.LargeTitleScreen
@@ -273,13 +275,38 @@ internal class Folds(folded: Set<String> = emptySet()) {
     }
 }
 
+/** How long a session takes to fold, a row to arrive, and an item to move to a new place. */
+private const val FOLD_MS = 200
+
+/** The one motion of the list, so a fold and the rows that move with it start and end together. */
+private fun <T> foldSpec() = tween<T>(FOLD_MS, easing = FastOutSlowInEasing)
+
 /**
- * Animates an item's own arrival, leaving and moves. While a session folds, the items below it follow its edge
- * frame by frame, and an animation of their own would trail behind that edge.
+ * Animates an item's own arrival, leaving and moves. While an item changes its own height, the items below it
+ * follow its edge frame by frame, and an animation of their own would trail behind that edge.
  */
-private fun LazyItemScope.animated(folds: Folds): Modifier = Modifier.animateItem(
-    placementSpec = if (folds.running > 0) null else spring(stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntOffset.VisibilityThreshold),
-)
+private fun LazyItemScope.animated(folds: Folds): Modifier = Modifier.animateItem(placementSpec = if (folds.running > 0) null else foldSpec())
+
+/** Counts this transition in [Folds.running] while it runs, for an item whose height it changes. */
+@Composable
+private fun Transition<*>.MovesRowsBelow(folds: Folds) {
+    if (currentState != targetState) {
+        DisposableEffect(folds) {
+            folds.running++
+            onDispose { folds.running-- }
+        }
+    }
+}
+
+/** A row of a session. One that comes after its session showed, as a new tab's does, unfolds. */
+@Composable
+private fun SessionRow(arrives: Boolean, folds: Folds, content: @Composable () -> Unit) {
+    val arrival = rememberTransition(remember { MutableTransitionState(!arrives).apply { targetState = true } }, label = "arrival")
+    arrival.MovesRowsBelow(folds)
+    arrival.AnimatedVisibility(visible = { it }, enter = expandVertically(foldSpec(), expandFrom = Alignment.Top), exit = ExitTransition.None) {
+        content()
+    }
+}
 
 /** A host and its sessions. With [side], they are rows of the list next to an open tab. */
 private fun LazyListScope.host(card: HostCard, actions: HomeActions, creating: Set<String>, folds: Folds, side: SideList?) {
@@ -486,13 +513,13 @@ private fun SessionGroupView(
     val c = Rax.colors
     val open = session.key !in folds.folded
     val fold = updateTransition(open, label = "fold")
-    if (fold.currentState != fold.targetState) {
-        DisposableEffect(folds) {
-            folds.running++
-            onDispose { folds.running-- }
-        }
-    }
-    val chevronTurn by fold.animateFloat(label = "chevron") { if (it) 0f else -90f }
+    fold.MovesRowsBelow(folds)
+    val chevronTurn by fold.animateFloat({ foldSpec() }, label = "chevron") { if (it) 0f else -90f }
+    // A row that comes while its session is open unfolds. The rows a session shows first, and those an unfolding
+    // session brings, are part of that.
+    val first = remember { booleanArrayOf(true) }
+    SideEffect { first[0] = false }
+    val arrives = !first[0] && fold.currentState && fold.targetState
     var menu by remember { mutableStateOf(false) }
     var ask by remember { mutableStateOf<SessionAsk?>(null) }
     Column(modifier) {
@@ -517,7 +544,7 @@ private fun SessionGroupView(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                fold.AnimatedVisibility(visible = { !it }, enter = fadeIn(), exit = fadeOut()) {
+                fold.AnimatedVisibility(visible = { !it }, enter = fadeIn(foldSpec()), exit = fadeOut(foldSpec())) {
                     Text(
                         androidx.compose.ui.res.pluralStringResource(R.plurals.tab_count, session.tabs.size, session.tabs.size),
                         Modifier.padding(end = 6.dp),
@@ -570,20 +597,31 @@ private fun SessionGroupView(
                 )
             }
         }
-        val enter = expandVertically(expandFrom = Alignment.Top) + fadeIn()
-        val exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut()
+        // The rows only get cut off at the edge that moves, so they are there as long as the items below move.
+        val enter = expandVertically(foldSpec(), expandFrom = Alignment.Top)
+        val exit = shrinkVertically(foldSpec(), shrinkTowards = Alignment.Top)
         if (side == null) {
-            fold.AnimatedVisibility(visible = { it }, enter = enter, exit = exit) {
-                Group(Modifier.animateContentSize(), dividerInset = 64.dp) {
-                    session.tabs.forEach { tab -> row { TabRowView(tab, actions.openTab, showSession = false) } }
+            // The card keeps its round corners while it folds.
+            val card = Modifier.padding(horizontal = Metrics.screenPadding).clip(Metrics.groupShape)
+            fold.AnimatedVisibility(visible = { it }, modifier = card, enter = enter, exit = exit) {
+                GroupRows(dividerInset = 64.dp) {
+                    session.tabs.forEach { tab ->
+                        row { SessionRow(arrives, folds) { TabRowView(tab, actions.openTab, showSession = false) } }
+                    }
                 }
             }
         } else {
-            Column(Modifier.animateContentSize()) {
+            Column {
                 session.tabs.forEach { tab ->
-                    // The open tab's row stays while its session is folded, so the tab's actions stay in reach.
-                    AnimatedVisibility(open || side.shows(tab), enter = enter, exit = exit) {
-                        SideTab(tab, side, actions.openTab, showSession = false)
+                    SessionRow(arrives, folds) {
+                        if (side.shows(tab)) {
+                            // The open tab's row stays while its session is folded, so the tab's actions stay in reach.
+                            SideTab(tab, side, actions.openTab, showSession = false)
+                        } else {
+                            fold.AnimatedVisibility(visible = { it }, enter = enter, exit = exit) {
+                                SideTab(tab, side, actions.openTab, showSession = false)
+                            }
+                        }
                     }
                 }
             }
