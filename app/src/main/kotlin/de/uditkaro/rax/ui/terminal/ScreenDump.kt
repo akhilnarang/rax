@@ -21,13 +21,15 @@ internal class ScreenDump(val columns: Int, val rows: Int, val parts: List<ByteA
 
 /**
  * Reads a pane's screen from Rex, for a snapshot this build cannot read. [call] calls one of the pane's methods, and
- * [onProgress] runs after each reply. Returns null if Rex cannot send all of it. Throws the [RexException] of a call
- * that can work later: its answer was lost, or Rex has not attached the session to a new connection yet.
+ * [onProgress] runs after each reply. Returns null if Rex cannot send all of it, or if the screen is larger than
+ * [maxBytes] or its grid larger than an emulator takes. Throws the [RexException] of a call that can work later: its
+ * answer was lost, or Rex has not attached the session to a new connection yet.
  */
 internal suspend fun readScreenDump(
     call: suspend (method: String, args: JsonObject?) -> JsonObject,
     onProgress: () -> Unit = {},
     now: () -> Long = System::nanoTime,
+    maxBytes: Int = MAX_SCREEN_BYTES,
 ): ScreenDump? {
     try {
         // A size read before and after the screen tells whether the pane was resized in between, which would lay the
@@ -52,7 +54,7 @@ internal suspend fun readScreenDump(
                 size = after
                 continue
             }
-            val parts = readParts(reply, call, onProgress) ?: return null
+            val parts = readParts(reply, call, onProgress, maxBytes) ?: return null
             return ScreenDump(after.columns, after.rows, parts, drawnAt)
         }
     } catch (e: CancellationException) {
@@ -70,23 +72,31 @@ internal suspend fun readScreenDump(
 private data class Grid(val columns: Int, val rows: Int)
 
 private fun JsonObject.grid(): Grid? {
-    val columns = int("columns")?.takeIf { it > 0 } ?: return null
-    val rows = int("rows")?.takeIf { it > 0 } ?: return null
-    return Grid(columns, rows)
+    val columns = int("columns") ?: return null
+    val rows = int("rows") ?: return null
+    return Grid(columns, rows).takeIf { fitsEmulator(columns, rows) }
 }
 
-/** The screen in [reply], and after it, for a longer screen, the parts read from where the last one ended. */
+/**
+ * The screen in [reply], and after it, for a longer screen, the parts read from where the last one ended. Null past
+ * [maxBytes].
+ */
 private suspend fun readParts(
     reply: JsonObject,
     call: suspend (method: String, args: JsonObject?) -> JsonObject,
     onProgress: () -> Unit,
+    maxBytes: Int,
 ): List<ByteArray>? {
     val first = reply.string("content")?.encodeToByteArray() ?: return null
     val parts = mutableListOf(first)
     val id = reply.long("id")
-    if (id == null || reply.bool("eof") == true) return parts
+    if (id == null || reply.bool("eof") == true) return parts.takeIf { first.size <= maxBytes }
     var offset = first.size.toLong()
     do {
+        if (offset > maxBytes) {
+            Log.w(TAG, "the screen is larger than $maxBytes bytes")
+            return null
+        }
         val next = call("blob_read", buildJsonObject {
             put("id", id)
             put("offset", offset)
@@ -99,7 +109,7 @@ private suspend fun readParts(
         parts += data
         offset += data.size
     } while (!eof)
-    return parts
+    return parts.takeIf { offset <= maxBytes }
 }
 
 // The phone's theme sets the palette, so Rex's palette stays out.
@@ -119,6 +129,9 @@ private val FORMAT_ARGS = buildJsonObject {
 
 /** The largest part Rex sends in one reply. */
 private const val MAX_PART_BYTES = 960 * 1024
+
+/** The most of a screen Rax keeps, as much as the largest snapshot it takes from a stream. */
+private const val MAX_SCREEN_BYTES = 128 * 1024 * 1024
 
 /** How many times the screen is read again while the pane keeps changing size. */
 private const val SIZE_TRIES = 3

@@ -1,5 +1,6 @@
 package de.uditkaro.rax.ui.terminal
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntAsState
@@ -35,7 +36,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -100,7 +101,6 @@ fun WideTerminalScreen(
     val panes by vm.panes.collectAsStateWithLifecycle()
     val tabPanes by vm.tabPanes.collectAsStateWithLifecycle()
     val working by vm.working.collectAsStateWithLifecycle()
-    val transfer by vm.transfer.collectAsStateWithLifecycle()
     val signIn = rememberTailnetSignIn(graph)
     val s = settings ?: return
     val theme = activeTheme(s, themes ?: return)
@@ -114,7 +114,7 @@ fun WideTerminalScreen(
     val terminal = terminals[target?.blockId]
     val hideKeyboard: () -> Unit = { terminal?.hideKeyboard(window) }
 
-    var textBox by rememberSaveable { mutableStateOf(false) }
+    val textBox = vm.textBox
     // The pane whose terminal has the input focus.
     var focused by remember { mutableStateOf<String?>(null) }
 
@@ -137,12 +137,28 @@ fun WideTerminalScreen(
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     // A keyboard that a dialog's text field opened types into the dialog, whose window has the focus.
     val terminalKeyboard = imeVisible && hasScreen && focused != null && windowFocused
-    val bar = textBox || terminalKeyboard
+    val bar = textBox.open || terminalKeyboard
+    val closeTextBox: () -> Unit = {
+        textBox.open = false
+        // An open keyboard types into the terminal again, with the terminal's own input.
+        if (imeVisible) terminal?.showKeyboard() else terminal?.focusTerminal()
+    }
+    // Back with the keyboard down closes the text box, which keeps its text, and does not leave the tab.
+    BackHandler(enabled = textBox.open) { closeTextBox() }
+    val onAction: (PaneAction) -> Unit = { action ->
+        when (action) {
+            PaneAction.Retry -> vm.retry()
+            PaneAction.SignIn -> signIn()
+            PaneAction.AllowLocalNetwork -> system.askLocalNetwork()
+        }
+    }
     val density = LocalDensity.current
     var barHeight by remember { mutableIntStateOf(0) }
     // The height of the bar with the tab's name, which grows with the font size.
     var tabBarHeight by remember { mutableIntStateOf(with(density) { TAB_BAR_HEIGHT.roundToPx() }) }
-    val belowBar = WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom)
+    val ime = WindowInsets.ime
+    val navigationBars = WindowInsets.navigationBars
+    val belowBar = remember(ime, navigationBars) { ime.union(navigationBars).only(WindowInsetsSides.Bottom) }
     // How much of the bottom of the screen the bar and the keyboard cover. The panes keep their sizes, so their
     // programs get no resize, and each pane's rows move up as far as its last line and its cursor need.
     val covered = { if (bar) barHeight + belowBar.getBottom(density) else 0 }
@@ -172,6 +188,9 @@ fun WideTerminalScreen(
             val keysTop by animateIntAsState(keysBox?.top ?: 0, label = "keysTop")
             val keysBelow by animateIntAsState(keysBox?.let { height - it.bottom } ?: 0, label = "keysBelow")
             val lift = { (covered() - keysBelow - belowPanes).coerceIn(0, keysTop.coerceAtLeast(0)) }
+            // Read where the panes are laid out, so a placement made once follows the keyboard and the bar.
+            val currentLift by rememberUpdatedState(lift)
+            val currentCovered by rememberUpdatedState(covered)
 
             if (boxes.isEmpty()) {
                 // The tab's layout has not arrived, or the computer is gone.
@@ -180,7 +199,7 @@ fun WideTerminalScreen(
                         view = paneView(vm, null),
                         hostName = vm.live?.host?.name.orEmpty(),
                         hasScreen = false,
-                        onAction = { if (it == PaneAction.Retry) vm.retry() },
+                        onAction = onAction,
                         onUseHere = {},
                         onBack = onBack,
                     )
@@ -207,9 +226,8 @@ fun WideTerminalScreen(
                         font = font,
                         fontSize = s.fontSize,
                         topInset = if (i == 0) barInset else PANE_PADDING,
-                        covered = { covered() - (height - box.bottom) - belowPanes - lift() },
-                        showImeOnTap = !textBox,
-                        transfer = transfer,
+                        covered = remember(box, height, belowPanes) { { currentCovered() - (height - box.bottom) - belowPanes - currentLift() } },
+                        showImeOnTap = !textBox.open,
                         onFocus = { has ->
                             if (has) {
                                 focused = box.id
@@ -218,16 +236,10 @@ fun WideTerminalScreen(
                                 focused = null
                             }
                         },
-                        onAction = { action ->
-                            when (action) {
-                                PaneAction.Retry -> vm.retry()
-                                PaneAction.SignIn -> signIn()
-                                PaneAction.AllowLocalNetwork -> system.askLocalNetwork()
-                            }
-                        },
+                        onAction = onAction,
                         onBack = onBack,
                         open = open,
-                        modifier = Modifier.placed(box, lift),
+                        modifier = remember(box) { Modifier.placed(box) { currentLift() } },
                     )
                 }
             }
@@ -254,29 +266,29 @@ fun WideTerminalScreen(
             }
         }
 
-        if (bar && terminal != null) {
+        // The text box stays while the keys move to a pane whose terminal is not here yet.
+        if (textBox.open || (bar && terminal != null)) {
             Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().windowInsetsPadding(belowBar)) {
                 val measured = Modifier.onSizeChanged { barHeight = it.height }
-                if (textBox) {
+                if (textBox.open) {
                     TextBox(
+                        state = textBox,
                         terminal = terminal,
-                        enabled = typing,
+                        // Text that waits for the connection could be dropped, and it would be gone from the box.
+                        enabled = hasScreen && view == PaneView.Live,
+                        takesInput = vm::keysTakeInput,
                         onFiles = vm::send,
-                        onClose = {
-                            textBox = false
-                            // An open keyboard types into the terminal again, with the terminal's own input.
-                            if (imeVisible) terminal.showKeyboard() else terminal.focusTerminal()
-                        },
+                        onClose = closeTextBox,
                         modifier = measured,
                     )
-                } else {
+                } else if (terminal != null) {
                     KeyBar(terminal = terminal, enabled = typing, onHideKeyboard = hideKeyboard, modifier = measured)
                 }
             }
         }
     }
 
-    PaneSheets(graph, vm, header, target, actions, onActions, onTextBox = { textBox = true }, onLeave = onBack)
+    PaneSheets(graph, vm, header, target, actions, onActions, onTextBox = { textBox.open = true }, onLeave = onBack)
 }
 
 /** One pane in its block. [covered] gives how many pixels of the block's bottom the keyboard covers. */
@@ -294,7 +306,6 @@ private fun PaneBlock(
     topInset: Dp,
     covered: () -> Int,
     showImeOnTap: Boolean,
-    transfer: Transfer?,
     onFocus: (Boolean) -> Unit,
     onAction: (PaneAction) -> Unit,
     onBack: () -> Unit,
@@ -332,7 +343,7 @@ private fun PaneBlock(
                 fontSize = fontSize.sp,
                 focusOnAttach = keys,
                 keyboardOnAttach = false,
-                contentPadding = BottomPadding(density) { covered() - padding },
+                contentPadding = remember(density, covered, padding) { BottomPadding(density) { covered() - padding } },
                 onFontSizeChanged = { size -> graph.updateSettings { setFontSize(size.value) } },
             )
         }
@@ -340,7 +351,7 @@ private fun PaneBlock(
             Modifier
                 .fillMaxSize()
                 .padding(top = topInset - PANE_PADDING)
-                .padding(BottomPadding(density) { covered() }),
+                .padding(remember(density, covered) { BottomPadding(density) { covered() } }),
         ) {
             if (hasScreen) {
                 GhosttyJumpToBottomButton(
@@ -352,10 +363,10 @@ private fun PaneBlock(
                 )
             }
             // The side padding keeps the pill clear of the jump to bottom button.
-            if (keys) TransferPill(transfer, vm::stopTransfers, Modifier.align(Alignment.BottomCenter).padding(horizontal = 72.dp, vertical = 12.dp))
+            if (keys) TransferPill(graph.transfers, Modifier.align(Alignment.BottomCenter).padding(horizontal = 72.dp, vertical = 12.dp))
             PaneOverlay(
                 // The pane can be ready before its font has loaded.
-                view = if (font == null && view.takesInput) PaneView.Loading(false, 0) else view,
+                view = if (font == null && view.takesInput) PaneView.Loading(false, null) else view,
                 hostName = vm.live?.host?.name.orEmpty(),
                 hasScreen = hasScreen,
                 onAction = onAction,

@@ -1,6 +1,5 @@
 package de.uditkaro.rax.ui.terminal
 
-import android.text.format.Formatter
 import android.view.Window
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -50,12 +49,12 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -131,12 +130,18 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
     val session = paneSession(pane)
     val view = paneView(vm, pane)
     val working by vm.working.collectAsStateWithLifecycle()
-    val transfer by vm.transfer.collectAsStateWithLifecycle()
     val signIn = rememberTailnetSignIn(graph)
     val s = settings ?: return
     val theme = activeTheme(s, themes ?: return)
     LaunchedEffect(vm, theme) { vm.setTheme(theme.terminal.toPane(theme.dark)) }
     val font = rememberTerminalFont(graph, s.fontId)
+    // A new pane starts at the grid of the one before only while the window and the font are the same. Set before
+    // the layout, where the terminal works out its grid.
+    val windowSize = LocalWindowInfo.current.containerSize
+    val gridDensity = LocalDensity.current
+    SideEffect {
+        vm.setGridKey(GridKey(windowSize.width, windowSize.height, gridDensity.density, gridDensity.fontScale, s.fontId, s.fontSize))
+    }
     val terminalState = rememberGhosttyTerminalState()
     // Pinch zoom stays in the sizes the settings keep.
     terminalState.fontSizeRangeSp = Settings.FONT_SIZES
@@ -147,7 +152,7 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
 
     var actions by remember { mutableStateOf(false) }
     var moreKeys by remember { mutableStateOf(false) }
-    var textBox by rememberSaveable { mutableStateOf(false) }
+    val textBox = vm.textBox
     var terminalFocused by remember { mutableStateOf(false) }
 
     OnScreen(vm)
@@ -165,7 +170,7 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
     }
     // While the text box is open, a tap on the terminal leaves the keyboard with the text box. Under a message the
     // last screen still scrolls, but a tap there opens no keyboard.
-    terminalState.showImeOnTap = !textBox && !message
+    terminalState.showImeOnTap = !textBox.open && !message
 
     // A short window, such as a phone in landscape, leaves room for the terminal with the keyboard open only without
     // the top bar. The configuration has the window's new height as soon as the phone rotates, on Android 10 too.
@@ -173,11 +178,18 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
     // A keyboard that a dialog's text field opened, such as rename's, types into the dialog, whose window has the
     // focus. Only a keyboard that types into the terminal brings the key bar.
     val terminalKeyboard = imeVisible && hasScreen && terminalFocused && windowFocused
-    val typingBar = textBox || terminalKeyboard
+    val typingBar = textBox.open || terminalKeyboard
     LaunchedEffect(typingBar) {
         if (typingBar) moreKeys = false
     }
     BackHandler(enabled = moreKeys) { moreKeys = false }
+    val closeTextBox: () -> Unit = {
+        textBox.open = false
+        // An open keyboard types into the terminal again, with the terminal's own input.
+        if (imeVisible) terminalState.showKeyboard() else terminalState.focusTerminal()
+    }
+    // Back with the keyboard down closes the text box, which keeps its text, and does not leave the tab.
+    BackHandler(enabled = textBox.open) { closeTextBox() }
     // The key bar or the text box with the keyboard below it, or More keys, cover the dock and the bottom of the
     // terminal. The terminal keeps its size, so the program in the pane gets no resize and does not redraw. Its rows
     // move up instead, as far as the last line and the cursor need.
@@ -192,7 +204,8 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
     val covered = { if (bar) (barHeight + belowBar.getBottom(density) - dockHeight).coerceAtLeast(0) else 0 }
     // In a short window the top bar moves out of sight first while the keyboard is open.
     val lift = { if (short && typingBar) min(covered(), topBarHeight) else 0 }
-    val hidden = BottomPadding(density) { covered() - lift() }
+    // The same object while the bar stays, so the terminal does not lay out again on every redraw of the screen.
+    val hidden = remember(density, bar, short && typingBar) { BottomPadding(density) { covered() - lift() } }
 
     Box(
         Modifier
@@ -249,10 +262,10 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
                         )
                     }
                     // The side padding keeps the pill clear of the jump to bottom button.
-                    TransferPill(transfer, vm::stopTransfers, Modifier.align(Alignment.BottomCenter).padding(horizontal = 72.dp, vertical = 12.dp))
+                    TransferPill(graph.transfers, Modifier.align(Alignment.BottomCenter).padding(horizontal = 72.dp, vertical = 12.dp))
                     PaneOverlay(
                         // The pane can be ready before its font has loaded.
-                        view = if (font == null && view.takesInput) PaneView.Loading(false, 0) else view,
+                        view = if (font == null && view.takesInput) PaneView.Loading(false, null) else view,
                         hostName = vm.live?.host?.name.orEmpty(),
                         hasScreen = hasScreen,
                         onAction = { action ->
@@ -320,15 +333,14 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
             Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().windowInsetsPadding(belowBar)) {
                 val measured = Modifier.onSizeChanged { barHeight = it.height }
                 when {
-                    textBox -> TextBox(
+                    textBox.open -> TextBox(
+                        state = textBox,
                         terminal = terminalState,
-                        enabled = typing,
+                        // Text that waits for the connection could be dropped, and it would be gone from the box.
+                        enabled = hasScreen && view == PaneView.Live,
+                        takesInput = vm::keysTakeInput,
                         onFiles = vm::send,
-                        onClose = {
-                            textBox = false
-                            // An open keyboard types into the terminal again, with the terminal's own input.
-                            if (imeVisible) terminalState.showKeyboard() else terminalState.focusTerminal()
-                        },
+                        onClose = closeTextBox,
                         modifier = measured,
                     )
                     terminalKeyboard -> KeyBar(
@@ -348,7 +360,7 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
         }
     }
 
-    PaneSheets(graph, vm, header, target, actions, onActions = { actions = it }, onTextBox = { textBox = true }, onLeave = onBack)
+    PaneSheets(graph, vm, header, target, actions, onActions = { actions = it }, onTextBox = { textBox.open = true }, onLeave = onBack)
     TerminalDialogs(vm, terminalState, open)
 }
 
@@ -370,6 +382,16 @@ internal fun PaneSheets(
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> vm.send(uris) }
     var files by remember { mutableStateOf(false) }
     val tab = header.tab
+    // The actions are for the pane and the tab they opened on. When that tab closes, or the keys move to another
+    // pane, they close, so they do not act on another pane or come back by themselves.
+    val acting = target?.takeIf { tab != null }
+    var actingBefore by remember { mutableStateOf(acting) }
+    LaunchedEffect(acting) {
+        if (acting != actingBefore) {
+            actingBefore = acting
+            onActions(false)
+        }
+    }
     if (actions && target != null && tab != null) {
         ActionsSheet(
             graph = graph,
@@ -503,13 +525,17 @@ internal fun TabBar(
     }
 }
 
-/** How far the files on their way to the computer or from it are, with a button that stops them. */
+/**
+ * How far the file transfer under way is, with a button that stops it and those that wait. It reads the progress
+ * itself, so the screen around it does not redraw with each part of a file.
+ */
 @Composable
-internal fun TransferPill(transfer: Transfer?, onStop: () -> Unit, modifier: Modifier) {
+internal fun TransferPill(transfers: Transfers, modifier: Modifier) {
     val c = Rax.colors
+    val transfer by transfers.shown.collectAsStateWithLifecycle()
     // Keeps the last value while the pill fades out.
     var last by remember { mutableStateOf(transfer) }
-    if (transfer != null) last = transfer
+    transfer?.let { last = it }
     AnimatedVisibility(transfer != null, modifier, enter = fadeIn(), exit = fadeOut()) {
         val shown = last ?: return@AnimatedVisibility
         Row(
@@ -517,13 +543,18 @@ internal fun TransferPill(transfer: Transfer?, onStop: () -> Unit, modifier: Mod
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            CircularProgressIndicator(
-                progress = { shown.fraction },
-                modifier = Modifier.size(18.dp),
-                color = c.link,
-                trackColor = c.control,
-                strokeWidth = 2.5.dp,
-            )
+            val fraction = shown.fraction
+            if (fraction != null) {
+                CircularProgressIndicator(
+                    progress = { fraction },
+                    modifier = Modifier.size(18.dp),
+                    color = c.link,
+                    trackColor = c.control,
+                    strokeWidth = 2.5.dp,
+                )
+            } else {
+                CircularProgressIndicator(Modifier.size(18.dp), color = c.link, trackColor = c.control, strokeWidth = 2.5.dp)
+            }
             Text(
                 when {
                     shown.incoming -> stringResource(R.string.receiving_file, shown.name)
@@ -536,7 +567,7 @@ internal fun TransferPill(transfer: Transfer?, onStop: () -> Unit, modifier: Mod
                 maxLines = 1,
                 overflow = TextOverflow.MiddleEllipsis,
             )
-            IconAction(R.drawable.ic_close, stringResource(R.string.transfer_stop), onStop, tint = c.textSecondary)
+            IconAction(R.drawable.ic_close, stringResource(R.string.transfer_stop), transfers::stop, tint = c.textSecondary)
         }
     }
 }
@@ -605,7 +636,6 @@ internal fun PaneOverlay(
     onBack: () -> Unit,
 ) {
     val c = Rax.colors
-    val context = LocalContext.current
     AnimatedVisibility(view == PaneView.Reconnecting, enter = fadeIn(), exit = fadeOut()) {
         Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.TopCenter) {
             Text(
@@ -618,9 +648,10 @@ internal fun PaneOverlay(
     }
     when (view) {
         is PaneView.Loading -> {
+            val size = view.size
             val label = when {
                 view.connecting -> stringResource(R.string.terminal_connecting, hostName)
-                view.bytes >= 512 * 1024 -> stringResource(R.string.terminal_loading_size, Formatter.formatShortFileSize(context, view.bytes))
+                size != null -> stringResource(R.string.terminal_loading_size, size)
                 else -> stringResource(R.string.terminal_loading)
             }
             // A pane that opens quickly, as most do, shows no spinner that flashes by.

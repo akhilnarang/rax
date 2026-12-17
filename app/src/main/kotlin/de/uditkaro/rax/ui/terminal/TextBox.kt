@@ -10,19 +10,23 @@ import androidx.compose.foundation.content.consume
 import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,34 +46,53 @@ import de.uditkaro.rax.ui.components.IconAction
 import io.github.xchacha20_poly1305.libghostty.compose.GhosttyTerminalState
 
 /**
+ * A terminal screen's text box: whether it is open, and what is written in it. The screen's view model holds it, so
+ * the text stays while the keys move to another pane and while the screen changes between its narrow and wide
+ * layouts.
+ */
+@Stable
+class TextBoxState {
+    val text = TextFieldState()
+    var open by mutableStateOf(false)
+}
+
+/**
  * A text field with the keyboard's usual help (autocorrect, suggestions, voice input, gesture
  * typing), which the terminal's own input turns off. Send pastes what was written into the pane,
- * then presses Return and clears the box. Images and other files the keyboard inserts go to [onFiles], with a
- * function that gives up the access to them once they have been read.
+ * then presses Return and clears the box. [enabled] is true while the pane is live, and [takesInput] tells, when a
+ * paste that waited for the user goes out, whether the pane still takes it. Without [terminal] the box keeps its
+ * text and Send is off. Images and other files the keyboard inserts go to [onFiles], with a function that gives up
+ * the access to them once they have been read.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TextBox(
-    terminal: GhosttyTerminalState,
+    state: TextBoxState,
+    terminal: GhosttyTerminalState?,
     enabled: Boolean,
+    takesInput: () -> Boolean,
     onFiles: (List<Uri>, () -> Unit) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = Rax.colors
-    val text = rememberTextFieldState()
+    val text = state.text
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    val send = {
+    val canSend = enabled && terminal != null
+    val send = send@{
+        terminal ?: return@send
         val written = text.text.toString()
         if (written.isEmpty()) {
             terminal.press(TermKey.Enter)
         } else {
-            // Return goes out after the paste, which can wait for the user to confirm it. If they cancel, the text
-            // stays in the box.
+            // Return goes out after the paste, which can wait for the user to confirm it. If they cancel, or the
+            // pane stopped taking keys meanwhile, which a message over the pane says, the text stays in the box.
             terminal.pasteText(written) {
-                terminal.press(TermKey.Enter)
-                text.clearText()
+                if (takesInput()) {
+                    terminal.press(TermKey.Enter)
+                    text.clearText()
+                }
             }
         }
     }
@@ -106,7 +129,7 @@ fun TextBox(
                 keyboardType = KeyboardType.Text,
                 imeAction = ImeAction.Send,
             ),
-            onKeyboardAction = { if (enabled) send() },
+            onKeyboardAction = { if (canSend) send() },
             // The box around the text is part of the field, so a tap anywhere in it focuses it.
             decorator = { inner ->
                 Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(c.card).padding(horizontal = 14.dp, vertical = 10.dp)) {
@@ -118,9 +141,11 @@ fun TextBox(
             icon = R.drawable.ic_arrow_upward,
             label = stringResource(R.string.text_box_send),
             accent = true,
-            enabled = enabled,
+            enabled = canSend,
+            width = 40.dp,
+            height = 40.dp,
             padding = 0.dp,
-            modifier = Modifier.padding(horizontal = 4.dp).size(40.dp),
+            touch = PaddingValues(4.dp),
             onTap = send,
         )
     }

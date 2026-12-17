@@ -96,4 +96,37 @@ class PaneLayoutTest {
         val window = WindowView(id = "w", layers = listOf(LayerView(layout = leaf("web"), blocks = listOf(BlockView(id = "web", creator = "com.example.browser")))))
         assertNull(tabPanes(window))
     }
+
+    private val threePanes = WindowView(id = "w", layers = listOf(tiled(split(leaf("a"), split(leaf("b"), leaf("c"), vertical = true)), "a", "b", "c")))
+
+    @Test
+    fun aPaneTheTabListsGetsTheTabsLayout() {
+        assertEquals(tabPanes(threePanes), tabPanesWith(threePanes, "b"))
+    }
+
+    @Test
+    fun aNewPaneTheTabDoesNotListYetOpensNextToTheTabsPanesWithoutAPlace() {
+        // A split answered before the view that lists its pane arrived.
+        val panes = tabPanesWith(threePanes, "d")
+        assertEquals(listOf("a", "b", "c", "d"), panes.ids)
+        assertEquals("d", panes.unplaced)
+        assertEquals(listOf("a", "b", "c"), tabBoxes(panes, width = 1000, height = 400, gap = 8).map { it.id })
+    }
+
+    @Test
+    fun theTabsPanesStayWhenTheTabListsOnlyMinimizedOrZoomedOnes() {
+        // The pane is in the tab but out of the layout, as while another pane is zoomed: the keys move, nothing opens.
+        val zoomed = threePanes.copy(zoomedBlockId = "a")
+        assertEquals(TabPanes(listOf(TabPanes.Layer(leaf("a"), null))), tabPanesWith(zoomed, "b"))
+    }
+
+    @Test
+    fun aPaneOfATabWithoutALayoutShowsAlone() {
+        val alone = TabPanes(listOf(TabPanes.Layer(leaf("d"), null)))
+        // A new tab before the view lists it.
+        assertEquals(alone, tabPanesWith(null, "d"))
+        // A tab whose panes are none of them terminals.
+        val web = WindowView(id = "w", layers = listOf(LayerView(layout = leaf("web"), blocks = listOf(BlockView(id = "web", creator = "com.example.browser")))))
+        assertEquals(alone, tabPanesWith(web, "d"))
+    }
 }

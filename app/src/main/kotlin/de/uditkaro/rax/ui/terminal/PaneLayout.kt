@@ -9,12 +9,27 @@ import kotlin.math.roundToInt
  * ones, back to front. A zoomed pane is the only one of its layer, and a zoomed floating pane is the only one of
  * the tab.
  */
-data class TabPanes(val layers: List<Layer>) {
+data class TabPanes(val layers: List<Layer>, val unplaced: String? = null) {
     /** [bounds] is null for the tiled layer, else the layer's left, top, width and height as shares of the tab's area. */
     data class Layer(val layout: LayoutNode, val bounds: List<Double>?)
 
-    /** Every pane, in reading order. */
-    val ids: List<String> get() = layers.flatMap { it.layout.blockIds() }
+    /** Every pane, in reading order, then [unplaced], a pane that is open and has no place in the layout yet. */
+    val ids: List<String> get() = layers.flatMap { it.layout.blockIds() } + listOfNotNull(unplaced)
+}
+
+/**
+ * The panes a wide screen shows of [window], the tab of [blockId]. A pane the tab does not list yet, such as one a
+ * split made a moment ago, opens without a place, and the tab's other panes stay as they are until the tab lists
+ * it. Without a layout for the tab, as for a tab made a moment ago, the pane shows alone.
+ */
+fun tabPanesWith(window: WindowView?, blockId: String): TabPanes {
+    val listed = window?.allBlocks.orEmpty().any { it.id == blockId }
+    val panes = window?.let(::tabPanes)
+    return when {
+        panes == null -> TabPanes(listOf(TabPanes.Layer(LayoutNode(blockId = blockId), null)))
+        listed -> panes
+        else -> panes.copy(unplaced = blockId)
+    }
 }
 
 /** A pane's place in an area, in pixels. [floating] panes are over the tiled ones. */
@@ -74,7 +89,7 @@ fun paneBoxes(layout: LayoutNode, left: Int, top: Int, right: Int, bottom: Int, 
 
 /**
  * Where each pane of [panes] goes in an area [width] by [height], with [gap] between the panes of a layer. The
- * panes of a floating layer come after those of the layers under it.
+ * panes of a floating layer come after those of the layers under it. The unplaced pane gets no box.
  */
 fun tabBoxes(panes: TabPanes, width: Int, height: Int, gap: Int): List<PaneBox> = panes.layers.flatMap { layer ->
     val bounds = layer.bounds ?: return@flatMap paneBoxes(layer.layout, 0, 0, width, height, gap)

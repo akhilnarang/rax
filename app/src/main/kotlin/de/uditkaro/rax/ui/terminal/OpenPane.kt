@@ -3,6 +3,7 @@ package de.uditkaro.rax.ui.terminal
 import android.app.Application
 import android.content.res.Resources
 import android.os.SystemClock
+import android.text.format.Formatter
 import android.util.Log
 import android.widget.Toast
 import de.uditkaro.rax.R
@@ -43,6 +44,15 @@ import kotlinx.coroutines.withContext
 internal class PaneSize(val columns: Int, val rows: Int, val cellWidth: Int, val cellHeight: Int)
 
 /**
+ * Whether a grid of [columns] by [rows] that Rex names is one Rax makes an emulator for. The limit is larger than any
+ * window, and it keeps a faulty server, or anyone on a plain `ws://` link, from making the phone hold a huge grid.
+ */
+internal fun fitsEmulator(columns: Int, rows: Int): Boolean = columns in 1..MAX_COLUMNS && rows in 1..MAX_ROWS
+
+private const val MAX_COLUMNS = 2048
+private const val MAX_ROWS = 1024
+
+/**
  * One pane that a screen shows: its stream goes to a terminal emulator, and the user's keys go to Rex. While the
  * pane is visible, Rax owns it and sets its size. Its methods are for the main thread.
  *
@@ -79,10 +89,13 @@ class OpenPane internal constructor(
     /** When the stream last moved forward, on the [SystemClock.elapsedRealtime] clock. */
     @Volatile private var lastProgress = SystemClock.elapsedRealtime()
 
-    val view: StateFlow<PaneView> = combine(combine(_status, elsewhere) { s, e -> s to e }, _session, link, loaded, stalled) {
-            (status, takenElsewhere), session, link, bytes, stalled ->
-        paneView(app.resources, status, takenElsewhere, session != null, link, bytes, stalled)
-    }.stateIn(scope, SharingStarted.Eagerly, PaneView.Loading(connecting = false, bytes = 0))
+    /** The size of the snapshot so far as the screen shows it, so the view changes only when that text does. */
+    private val loadedSize = loaded.map { if (it >= SHOWN_SIZE_FROM) Formatter.formatShortFileSize(app, it) else null }.distinctUntilChanged()
+
+    val view: StateFlow<PaneView> = combine(combine(_status, elsewhere) { s, e -> s to e }, _session, link, loadedSize, stalled) {
+            (status, takenElsewhere), session, link, size, stalled ->
+        paneView(app.resources, status, takenElsewhere, session != null, link, size, stalled)
+    }.stateIn(scope, SharingStarted.Eagerly, PaneView.Loading(connecting = false, size = null))
 
     /** The stream is read, and emulators are made and fed, on this one thread, in stream order. */
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -115,10 +128,15 @@ class OpenPane internal constructor(
 
     /**
      * Opens the pane's stream, unless one is open. With [restart] it opens again in any case. The last screen
-     * stays, and the pane stays this device's, so its size does not go to the desktop and back.
+     * stays, and the pane stays this device's, so its size does not go to the desktop and back. While the screen is
+     * out of sight, the stream opens when it shows.
      */
     fun start(restart: Boolean = false) {
         if (closed || (!restart && streamJob?.isActive == true)) return
+        if (!visible) {
+            paused = true
+            return
+        }
         streamJob?.cancel()
         val oldInput = input
         oldInput?.close()
@@ -165,7 +183,7 @@ class OpenPane internal constructor(
             is TerminalStream.Event.Loading -> loaded.value = e.bytes
             is TerminalStream.Event.Started -> show(e.snapshot, feed)
             is TerminalStream.Event.Output -> if (e.receivedAt >= drawnUntil) feed.session?.feedOutput(e.bytes)
-            is TerminalStream.Event.Resize -> if (e.receivedAt >= drawnUntil) {
+            is TerminalStream.Event.Resize -> if (e.receivedAt >= drawnUntil && fitsEmulator(e.columns, e.rows)) {
                 // The output that follows is made for this size, also when another device gave the pane that size.
                 feed.session?.resizeFromTransport(e.columns, e.rows)
                 if (feed.awaited?.let { it.columns == e.columns && it.rows == e.rows } == true) reveal(feed)
@@ -394,17 +412,20 @@ class OpenPane internal constructor(
 
         /** How long a new emulator waits for Rex to give the pane this device's size, before it shows as it is. */
         const val SIZE_WAIT_MS = 1_000L
+
+        /** A snapshot shows its size while it loads once this much of it has arrived. */
+        const val SHOWN_SIZE_FROM = 512 * 1024L
     }
 }
 
-/** What the terminal area shows for a pane whose stream has [status]. */
+/** What the terminal area shows for a pane whose stream has [status]. [size] is the snapshot's so far, as shown. */
 internal fun paneView(
     r: Resources,
     status: PaneStatus,
     takenElsewhere: Boolean,
     hasScreen: Boolean,
     link: Link?,
-    bytes: Long,
+    size: String?,
     stalled: Boolean,
 ): PaneView = when {
     status == PaneStatus.Unavailable -> PaneView.Unavailable
@@ -418,13 +439,13 @@ internal fun paneView(
             Need.HostKey -> PaneView.Failed(r.getString(R.string.link_needs_host_key), null)
             Need.JumpHostKey -> PaneView.Failed(r.getString(R.string.link_needs_jump_host_key), null)
         }
-        null, Link.Connecting -> if (hasScreen) PaneView.Reconnecting else PaneView.Loading(connecting = true, bytes = 0)
+        null, Link.Connecting -> if (hasScreen) PaneView.Reconnecting else PaneView.Loading(connecting = true, size = null)
         is Link.Online -> when {
             status == PaneStatus.Live && hasScreen -> PaneView.Live
             status == PaneStatus.Failed -> PaneView.Failed(r.getString(R.string.terminal_failed), PaneAction.Retry)
             stalled -> PaneView.Failed(r.getString(if (hasScreen) R.string.terminal_lost else R.string.terminal_failed), PaneAction.Retry)
             hasScreen -> PaneView.Reconnecting
-            else -> PaneView.Loading(connecting = false, bytes = bytes)
+            else -> PaneView.Loading(connecting = false, size = size)
         }
     }
 }

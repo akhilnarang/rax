@@ -25,6 +25,7 @@ import de.uditkaro.rax.tailnet.TailnetStatus
 import de.uditkaro.rax.theme.ThemeCatalog
 import de.uditkaro.rax.ui.browser.BrowserData
 import de.uditkaro.rax.ui.home.Access
+import de.uditkaro.rax.ui.terminal.Transfers
 import de.uditkaro.rax.update.Updater
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
@@ -151,6 +152,9 @@ class AppGraph(val app: Application) {
     }.stateIn(scope, SharingStarted.Eagerly, null)
 
     private val alerts = Alerts(app, connections, backgroundAlerts, scope)
+
+    /** Files on their way to a computer or from it, which go on after the screen that started them leaves. */
+    val transfers = Transfers(app, scope)
 
     init {
         scope.launch(Dispatchers.IO) { _themes.value = ThemeCatalog.load(app.assets) }

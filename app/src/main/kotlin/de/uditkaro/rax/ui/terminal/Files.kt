@@ -1,7 +1,7 @@
 package de.uditkaro.rax.ui.terminal
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -14,9 +14,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -25,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import de.uditkaro.rax.R
@@ -45,6 +48,10 @@ import de.uditkaro.rax.ui.components.RaxSheet
 import de.uditkaro.rax.ui.components.RowBase
 import de.uditkaro.rax.ui.components.rememberRaxSheetState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -61,22 +68,39 @@ fun FilesSheet(vm: TerminalViewModel, blockId: String, onDismiss: () -> Unit) {
 
     // The folder to show. An empty path is the folder of the pane's program.
     var wanted by remember { mutableStateOf("") }
+    // The last folder that loaded. It stays while the next one loads, and goes when that one fails.
     var dir by remember { mutableStateOf<RemoteDir?>(null) }
+    // The home folder of the pane's program, from the last folder that loaded.
+    var home by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
-    var offline by remember { mutableStateOf(false) }
-    LaunchedEffect(wanted) {
+    var problem by remember { mutableStateOf<FolderProblem?>(null) }
+    // Retry loads the wanted folder again.
+    var attempt by remember { mutableIntStateOf(0) }
+    LaunchedEffect(wanted, attempt) {
         loading = true
-        offline = false
-        try {
-            dir = try {
-                rex.listDir(vm.sessionId, blockId, wanted)
+        problem = null
+        while (true) {
+            try {
+                val listed = try {
+                    rex.listDir(vm.sessionId, blockId, wanted)
+                } catch (e: RexException) {
+                    // Rex cannot always tell where the pane's program is.
+                    if (wanted.isNotEmpty() || e.replyLost) throw e
+                    rex.listDir(vm.sessionId, blockId, "~")
+                }
+                dir = listed
+                home = listed.home
+                break
             } catch (e: RexException) {
-                // Rex cannot always tell where the pane's program is.
-                if (wanted.isNotEmpty() || e.replyLost) throw e
-                rex.listDir(vm.sessionId, blockId, "~")
+                dir = null
+                problem = folderProblem(e)
+                if (problem != FolderProblem.Offline) break
+                // The folder loads again once the computer is back.
+                loading = false
+                rex.state.map { it.canCall(vm.sessionId) }.distinctUntilChanged().dropWhile { it }.first { it }
+                loading = true
+                problem = null
             }
-        } catch (e: RexException) {
-            offline = true
         }
         loading = false
     }
@@ -101,11 +125,13 @@ fun FilesSheet(vm: TerminalViewModel, blockId: String, onDismiss: () -> Unit) {
     RaxSheet(onDismissRequest = onDismiss, sheetState = sheet) {
         val shown = dir
         Column(Modifier.fillMaxHeight().navigationBarsPadding().padding(bottom = 16.dp)) {
+            // The folder that shows, or the one that did not load, which Retry loads again.
+            val path = shown?.path ?: wanted.takeIf { it.startsWith('/') || '\\' in it }
             Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = Metrics.screenPadding + 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                val parent = shown?.path?.let(::remoteParent)
+                val parent = path?.let(::remoteParent)
                 IconAction(R.drawable.ic_arrow_upward, stringResource(R.string.files_up), { parent?.let { wanted = it } }, enabled = parent != null)
                 Text(
-                    shown?.let { displayPath(it) }.orEmpty(),
+                    path?.let { displayPath(it, shown?.home ?: home) }.orEmpty(),
                     Modifier.weight(1f).padding(horizontal = 4.dp),
                     style = RaxType.headline,
                     color = c.text,
@@ -114,9 +140,15 @@ fun FilesSheet(vm: TerminalViewModel, blockId: String, onDismiss: () -> Unit) {
                 )
                 if (loading) CircularProgressIndicator(Modifier.size(18.dp), color = c.textSecondary, strokeWidth = 2.dp)
             }
+            val retry = stringResource(R.string.link_retry)
+            when (problem) {
+                FolderProblem.Offline -> Note(stringResource(R.string.action_failed_offline), retry) { attempt++ }
+                FolderProblem.PaneClosed -> Note(stringResource(R.string.terminal_closed))
+                FolderProblem.Failed -> Note(stringResource(R.string.files_unreadable), retry) { attempt++ }
+                null -> {}
+            }
             when {
-                offline -> Note(stringResource(R.string.action_failed_offline))
-                shown == null -> {}
+                problem != null || shown == null -> {}
                 !shown.readable -> Note(stringResource(R.string.files_unreadable))
                 shown.entries.isEmpty() -> Note(stringResource(R.string.files_empty))
                 else -> {
@@ -164,16 +196,32 @@ private fun EntryRow(entry: RemoteEntry, onClick: () -> Unit) {
     }
 }
 
+/** A line in place of the folder's entries, with one [action] when the user can do something. */
 @Composable
-private fun Note(text: String) {
-    Box(Modifier.fillMaxWidth().padding(horizontal = Metrics.screenPadding, vertical = 48.dp), contentAlignment = Alignment.Center) {
-        Text(text, style = RaxType.body, color = Rax.colors.textSecondary)
+private fun Note(text: String, action: String? = null, onAction: () -> Unit = {}) {
+    val c = Rax.colors
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = Metrics.screenPadding, vertical = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(text, style = RaxType.body, color = c.textSecondary, textAlign = TextAlign.Center)
+        if (action != null) TextButton(onClick = onAction) { Text(action, color = c.link) }
     }
 }
 
-/** The folder's path, with `~` for the home folder of the pane's program. */
-private fun displayPath(dir: RemoteDir): String {
-    val home = dir.home
-    val inHome = home.length > 1 && (dir.path == home || dir.path.startsWith("$home/") || dir.path.startsWith("$home\\"))
-    return if (inHome) "~" + dir.path.removePrefix(home) else dir.path
+/** Why a folder did not load. */
+internal enum class FolderProblem { Offline, PaneClosed, Failed }
+
+internal fun folderProblem(e: RexException): FolderProblem = when {
+    e.replyLost -> FolderProblem.Offline
+    // A missing folder comes in the reply, so these name the pane or its session.
+    e.code == "not_found" || e.code == "session_not_found" -> FolderProblem.PaneClosed
+    else -> FolderProblem.Failed
+}
+
+/** [path], with `~` for [home], the home folder of the pane's program. */
+private fun displayPath(path: String, home: String): String {
+    val inHome = home.length > 1 && (path == home || path.startsWith("$home/") || path.startsWith("$home\\"))
+    return if (inHome) "~" + path.removePrefix(home) else path
 }

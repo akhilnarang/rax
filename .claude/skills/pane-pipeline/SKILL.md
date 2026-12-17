@@ -42,7 +42,9 @@ can switch panes. A wide screen shows every pane of the tab at once (see "A wide
    A read whose answer was lost, or that came before a new connection attached the session, goes
    out again once Rex takes calls. If Rex refuses to send the screen, the status becomes `Failed`
    and the stream ends, so the pane shows "Couldn't open this pane" with Retry, and not a blank
-   emulator.
+   emulator. The same happens for a grid larger than 2048 columns or 1024 rows, or a screen larger
+   than 128 MiB, so a faulty server cannot make the phone hold a huge emulator. A size larger than
+   that grid in the stream (`Event.Resize`) is ignored.
 3. Status becomes Live. Every later `Started` (a stream that could not resume) builds a new
    emulator from the new snapshot.
 
@@ -75,12 +77,16 @@ can switch panes. A wide screen shows every pane of the tab at once (see "A wide
   moves up by the top bar's height. The key bar and the moved rows come only while the keyboard
   types into the terminal, that is while the terminal has focus and its window does too. A
   dialog's text field, such as rename's, takes the window's focus.
-- The last grid a phone sent to Rex is kept for the whole process. A new emulator sends it as its
-  wish before it shows, and stays hidden until the stream gives it that size, or for one second
+- The last grid a phone sent to Rex is kept for the whole process, with what it was worked out
+  for (`GridKey`): the window's size, the screen's density and font scale, and the terminal font
+  and its size. While those are the same, a new emulator sends that grid as its wish before it
+  shows, and stays hidden until the stream gives it that size, or for one second
   (`SIZE_WAIT_MS`). So a pane opens at the phone's size with the rows where Rex has them, the
   screen before stays until then after a reconnect, and rewrapping a long scrollback happens off
-  the main thread, also for the first pane a screen opens. On a wide screen each pane has its own
-  size.
+  the main thread, also for the first pane a screen opens. After a rotation, a font change or a
+  new window size, the emulator shows at Rex's size and the view sends the phone's, so the program
+  does not get an old size first. The screen sets the key with `SideEffect`, before the layout
+  where the terminal works out its grid. On a wide screen each pane has its own size.
 - Rax sends the active terminal colours and whether the theme is light or dark with `set_theme`
   when a pane opens, on each new data connection, and when the theme changes. Like the size, Rex
   applies them while the phone owns the pane, and answers programs that ask for the background
@@ -103,7 +109,9 @@ can switch panes. A wide screen shows every pane of the tab at once (see "A wide
   (release). A stream that resumes takes the pane again if the screen is visible. After 30 s out of
   sight, the stream ends, so the phone does not download output nobody sees. `onVisible` starts it
   again, and the last screen shows as Reconnecting until the
-  new snapshot arrives. `onCleared`
+  new snapshot arrives. A pane the screen opens while it is out of sight, such as one the wide
+  layout gains from a split on the desktop, or the next pane after the shown one closed, opens its
+  stream only when the screen shows. `onCleared`
   releases, cancels the stream (which closes the socket with 1000), and closes the emulator.
 - `show`, `onVisible`, `onHidden` and `onCleared` tell `AppGraph.panesOnScreen` which panes the user
   sees, or that there is none, so the alerts can skip those panes. A screen that leaves after the
@@ -123,7 +131,9 @@ area is never blank without a reason on screen:
 - The host is still connecting: `Loading` ("Connecting to <host>…"), or `Reconnecting` over the
   last screen if there is one.
 - The host is online: `Live` once the stream has started. With no screen yet it shows `Loading`,
-  with the size so far once it passes 512 KB. With a screen it shows `Reconnecting`.
+  with the size so far once it passes 512 KB. `PaneView.Loading` holds that size as the text the
+  screen shows, so the view changes only when the text does, and not with each message of the
+  snapshot. With a screen it shows `Reconnecting`.
 - If nothing arrives for 20 s while the host is online, the state is `Failed` ("Couldn't open this
   pane" or "Lost the connection to this pane") with Retry. The 20 s start when a live
   stream drops, and time spent waiting for the host itself does not count. The stream keeps
@@ -169,7 +179,11 @@ pane of the tiled layer fills it, and a zoomed floating pane shows alone, as in 
   layout changes. Each has its own stream, emulator and size, and the phone owns all of them.
 - The pane touched last gets the keys (`focus`). When that pane leaves the layout but stays in the
   tab, as while another pane is zoomed, the keys go to a pane that shows. A pane the tab does not
-  list yet, such as one a split made a moment ago, shows alone until the layout has it.
+  list yet, such as one a split made a moment ago, opens without a place (`TabPanes.unplaced`), and
+  the tab's other panes stay open as they are until the layout has it, which is about one round
+  trip later, because `RexHost` reads the view after `session_view_changed`. So a split does not
+  close and reopen the other panes, which would release them to the desktop and take them back.
+  A pane of a tab the screen has no layout for yet, such as a new tab, shows alone.
 - The key bar comes only with the keyboard. Each pane's rows move up under the keyboard as on a
   phone. While the keyboard covers the pane that gets the keys, all panes move up until that pane
   is clear of it or reaches the top.

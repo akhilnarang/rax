@@ -175,6 +175,60 @@ class ScreenDumpTest {
     }
 
     @Test
+    fun aGridNoEmulatorTakesGivesNoScreen() {
+        for ((columns, rows) in listOf(0 to 24, 80 to 0, -1 to 24, 2049 to 24, 80 to 1025, 1_000_000 to 1_000_000)) {
+            val pane = Pane("\u001b[Hhello", partBytes = 1000, columns = columns, rows = rows)
+            assertNull("$columns x $rows", runBlocking { readScreenDump(pane::call) })
+        }
+        // The largest grid it takes.
+        assertNotNull(runBlocking { readScreenDump(Pane("\u001b[Hhello", partBytes = 1000, columns = 2048, rows = 1024)::call) })
+    }
+
+    @Test
+    fun aScreenLargerThanTheLimitGivesNoScreen() = runTest {
+        val pane = Pane(longScreen, partBytes = 1000)
+        assertNull(readScreenDump(pane::call, maxBytes = pane.bytes.size - 1))
+        assertNotNull(readScreenDump(Pane(longScreen, partBytes = 1000)::call, maxBytes = pane.bytes.size))
+        // It reads no further once the parts so far are past the limit.
+        val cut = Pane(longScreen, partBytes = 1000)
+        assertNull(readScreenDump(cut::call, maxBytes = 2500))
+        assertEquals(2, cut.blobOffsets.size)
+    }
+
+    @Test
+    fun aFirstReplyLargerThanTheLimitGivesNoScreen() = runTest {
+        val pane = Pane("\u001b[Hhello", partBytes = 1000)
+        assertNull(readScreenDump(pane::call, maxBytes = 4))
+    }
+
+    @Test
+    fun aServerThatNeverEndsTheScreenIsStoppedAtTheLimit() = runTest {
+        var reads = 0
+        val endless: suspend (String, JsonObject?) -> JsonObject = { method, _ ->
+            when (method) {
+                "size" -> buildJsonObject {
+                    put("columns", 80)
+                    put("rows", 24)
+                }
+                "format" -> buildJsonObject {
+                    put("content", "x".repeat(100))
+                    put("id", BLOB_ID)
+                    put("eof", false)
+                }
+                else -> {
+                    reads++
+                    buildJsonObject {
+                        put("data", "x".repeat(100))
+                        put("eof", false)
+                    }
+                }
+            }
+        }
+        assertNull(readScreenDump(endless, maxBytes = 10_000))
+        assertEquals(100, reads)
+    }
+
+    @Test
     fun aLostReplyIsLeftToTheCallerToTryAgain() {
         val pane = Pane(longScreen, partBytes = 1000, failBlobRead = RexException.notConnected())
         assertThrows(RexException::class.java) { runBlocking { readScreenDump(pane::call) } }

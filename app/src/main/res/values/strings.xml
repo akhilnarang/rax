@@ -138,6 +138,8 @@
     <string name="send_needs_update">Update Rex on the computer to send files</string>
     <string name="receive_saved">Saved %1$s to Downloads</string>
     <string name="receive_failed">Couldn’t get the file</string>
+    <string name="receive_not_found">The file isn’t there any more</string>
+    <string name="receive_denied">Rex can’t read this file</string>
     <string name="files_up">Up one folder</string>
     <string name="files_empty">This folder is empty</string>
     <string name="files_unreadable">Can’t open this folder</string>
@@ -147,11 +149,11 @@
     <string name="browser_failed">Can’t open %1$s from %2$s</string>
     <string name="browser_untrusted">This phone doesn’t trust the certificate of %1$s</string>
     <string name="browser_open_anyway">Open anyway</string>
-
-    <string name="key_esc">Escape</string>
     <string name="browser_sign_in">Sign in to %1$s</string>
     <string name="browser_user">User</string>
     <string name="browser_password">Password</string>
+
+    <string name="key_esc">Escape</string>
     <string name="key_ctrl">Control</string>
     <string name="key_alt">Alt</string>
     <string name="key_tab">Tab</string>

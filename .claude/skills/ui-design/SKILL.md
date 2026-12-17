@@ -169,7 +169,8 @@ to compare with the computer's own. A tap on one asks before Rax forgets it.
 
 - The top bar has back, the tab's program, title and session (tap it to switch tabs), and a menu
   for pane, tab and session actions. A tab in the menu opens the pane that waits, if one does, as
-  its row on Home does.
+  its row on Home does. The actions close when their tab closes or the keys move to another pane,
+  so they act only on the pane they opened for, and they do not come back by themselves.
 - Below the terminal there is a pane switcher (only when the tab has more than one pane) and a dock
   with the keys a pane needs most without a keyboard: keyboard, Esc, up, down, Return, and more
   keys. More keys opens two even rows of keys in place of the dock, until it is closed or paste is
@@ -178,6 +179,10 @@ to compare with the computer's own. A tap on one asks before Rax forgets it.
   Ctrl and Alt apply to the next key on a tap and stay on after a double tap. Arrows act on the
   press and repeat while held. Holding Tab sends Shift+Tab. A keyboard that types into a dialog,
   such as rename's, brings no key row.
+- Each key of the key row, the dock, More keys and the text box takes touches 48 dp tall and in the
+  gaps around it (`Key`'s `touch`), so a tap between two keys reaches one of them. The bars keep
+  their look: their padding is smaller by what the touch areas add. On a narrow phone the key row's
+  eight keys are narrower than 48 dp, because they share its width.
 - In a short window, such as a phone in landscape, the pane switcher sits next to the dock, and the
   top bar moves out of sight while the keyboard is open, so the terminal keeps some rows.
 - The keyboard covers the bottom of the terminal and does not resize the pane. The rows move up
@@ -193,8 +198,13 @@ to compare with the computer's own. A tap on one asks before Rax forgets it.
   keyboard that edits its own copy of the text drifts from what the terminal shows. "Type in a
   text box" in the actions sheet opens a field with all of the keyboard's help, in place of the
   key row and the dock, until it is closed. Send pastes the text into the pane, then presses
-  Return and clears the field. If the user cancels a paste that asks first, the text stays.
-  Closing the field gives the keys back to the terminal.
+  Return and clears the field. Send works only while the pane is live, so text does not wait for a
+  connection that can drop it. If the user cancels a paste that asks first, or the pane stopped
+  taking keys while it asked, the text stays, and the message over the pane says why. Closing the
+  field gives the keys back to the terminal. The view model holds the field and its text
+  (`TextBoxState`), so they stay while the keys move to another pane and when the window changes
+  between the narrow and the wide layout. Back closes the field, the text stays for the next time,
+  and the tab stays open.
 - A new tab and a split start in the directory of the pane they come from, as in Rex.
 - Closing a session's last tab, or the last pane of its last tab, ends the session, as on the
   desktop, and the confirmation says so.
@@ -205,7 +215,16 @@ to compare with the computer's own. A tap on one asks before Rax forgets it.
 - Get files in the actions sheet opens the computer's folders, starting where the pane's program
   is. Folders come first, and hidden entries last in a quieter colour, so they can be picked
   without a setting to show them. A tap on a file saves it to the phone's Downloads, with the same
-  pill, and a toast says when it is saved.
+  pill, and a toast says when it is saved, or why it is not: the file is gone, Rex may not read it,
+  or the computer can't be reached. A folder that does not load says why in place of its entries:
+  the computer can't be reached, with Retry, and the folder loads by itself once it is back; the
+  pane closed; or the folder can't be opened, with Retry. The header then names that folder.
+- Transfers run in the app's scope (`Transfers` in `AppGraph`), one after another, so they go on
+  when the terminal screen closes, and the toast that says how one ended shows wherever the user
+  is. Every terminal screen shows the pill of the transfer under way. Its button stops that
+  transfer and those that wait. The circle spins without a fill while
+  the size is unknown, or when more bytes came than the size Rex gave, as for a file that grows
+  while Rex reads it.
 - A long press on a web link offers Open on host network next to Open link. It opens the page in
   Rax's own browser, whose requests leave from the computer, so `localhost` and names that only the
   computer's network knows load. The browser has the address, Reload and Close, and nothing else.
@@ -236,7 +255,8 @@ list, as in Rex's own apps.
   colour on `RaxColors.backdrop`. The pane touched last gets the keys, and the others are fainter,
   as in Rex's windows. A floating pane has a shadow.
 - There is no dock, so the panes reach down to the navigation bar. The key row comes with the
-  keyboard.
+  keyboard. The text box stays open with its text while the keys move to another pane, also to a
+  pane whose terminal has not drawn yet, and Send waits for that pane.
 - A button at the top of the list hides it. A small bar over the first pane then has the button
   that shows it again, the tab's name with the tab switcher, and the menu.
 - In a window narrower than 840dp the list opens over the tab, on a dim, and closes when a tab is
