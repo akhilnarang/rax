@@ -385,4 +385,37 @@ class RexHostTest {
             watched.stop()
         }
     }
+
+    @Test
+    fun aSplitAndANewTabStartInTheSourcePanesDirectory() {
+        rex.views["session:1"] = FakeRex.view(1, null to listOf("block:a"))
+        rex.facts["block:a" to "process"] = buildJsonObject {
+            put("foreground", buildJsonObject { put("name", "zsh"); put("cwd", "/Users/alice/code") })
+        }
+        val created = CopyOnWriteArrayList<FakeRex.Request>()
+        rex.onRequest = { _, r ->
+            if (r.method == "session.new_split" || r.method == "session.new_window") created += r
+            false
+        }
+        host.start()
+        val control = rex.nextControl()
+        waitFor("directory read") { it.blocks["block:a"]?.cwd == "/Users/alice/code" }
+
+        // The shell changes directory, which Rex reports with a process event.
+        control.blockEvent("session:1", "block:a", "process_changed", buildJsonObject {
+            put("foreground", buildJsonObject { put("name", "zsh"); put("cwd", "/Users/alice/code/api") })
+        })
+        waitFor("directory from the event") { it.blocks["block:a"]?.cwd == "/Users/alice/code/api" }
+
+        runBlocking {
+            host.split("session:1", "block:a", vertical = false)
+            host.newTab("session:1", from = "block:a")
+            host.newTab("session:1")
+        }
+        fun cwd(r: FakeRex.Request): String? {
+            val block = (r.payload["layout"] as JsonObject)["block"] as JsonObject
+            return (block["options"] as? JsonObject)?.get("cwd")?.jsonPrimitive?.contentOrNull
+        }
+        assertEquals(listOf("/Users/alice/code/api", "/Users/alice/code/api", null), created.map(::cwd))
+    }
 }

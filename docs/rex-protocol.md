@@ -726,6 +726,12 @@ Results are observed; each layout change returns the new view `revision` and sen
 | Move border | `session.resize_pane` `{"session_id","direction","before_block_id","after_block_id","ratio"}` | `{"revision"}` | `session_view_changed` |
 | Zoom | `session.zoom_block` `{"session_id","block_id","zoom":true}` | `{"block_id","zoomed","revision"}` | two `session_view_changed` |
 
+A new shell starts in `options.cwd`, and without it in the home directory **(server doc)**. Rex's app passes the
+directory of the terminal a new tab or a split comes from: its Terminal settings say "New tabs and splits use the
+source terminal's working directory when available. Otherwise, they use the server's default directory." Rax does
+the same with the directory of the pane's foreground process. `process_changed` carries the foreground's new `cwd`
+when a shell changes directory, also a shell that sends no OSC 7 (observed with `/bin/sh`).
+
 A shell that exits closes its block (`child_exited`, `block_closed`, `window_closed`, `active_window_changed` with no
 `window_id` if no window is left). The session stays, with no windows. The macOS terminal program is `login`,
 and `exit 3` reported `exit_code: 0`.

@@ -621,11 +621,14 @@ class RexHost(
         client.call("session.destroy", buildJsonObject { put("session_id", sessionId) })
     }
 
-    /** Opens a tab without moving the desktop to it; returns its window and first block. */
-    suspend fun newTab(sessionId: String): Pair<String?, String?> {
+    /**
+     * Opens a tab without moving the desktop to it; returns its window and first block. Like a new tab in Rex's
+     * app, it starts in the directory of the pane it comes from, [from].
+     */
+    suspend fun newTab(sessionId: String, from: String? = null): Pair<String?, String?> {
         val reply = client.call("session.new_window", buildJsonObject {
             put("session_id", sessionId)
-            put("layout", shellLayout())
+            put("layout", shellLayout(from?.let(::directoryOf)))
             put("focus", false)
         })
         return reply.str("window_id") to (reply["block_ids"] as? JsonArray)?.firstOrNull()?.jsonPrimitive?.contentOrNull
@@ -641,14 +644,17 @@ class RexHost(
         client.call("session.close_window", buildJsonObject { put("session_id", sessionId); put("window_id", windowId) })
     }
 
-    /** Splits [blockId]: [vertical] puts the new pane below, otherwise to the right. Returns the new block. */
+    /**
+     * Splits [blockId]: [vertical] puts the new pane below, otherwise to the right. Returns the new block, which
+     * starts in [blockId]'s directory, as a split in Rex's app does.
+     */
     suspend fun split(sessionId: String, blockId: String, vertical: Boolean): String? {
         val reply = client.call("session.new_split", buildJsonObject {
             put("session_id", sessionId)
             put("anchor_id", blockId)
             put("direction", if (vertical) "vertical" else "horizontal")
             put("side", "after")
-            put("layout", shellLayout())
+            put("layout", shellLayout(directoryOf(blockId)))
             put("focus", false)
         })
         return (reply["block_ids"] as? JsonArray)?.firstOrNull()?.jsonPrimitive?.contentOrNull
@@ -679,8 +685,15 @@ class RexHost(
         })
     }
 
-    private fun shellLayout() = buildJsonObject {
-        put("block", buildJsonObject { put("flavor", "$TERMINAL.shell") })
+    /** The directory the pane's foreground program is in, which Rex's events keep current. */
+    private fun directoryOf(blockId: String): String? = _state.value.blocks[blockId]?.cwd
+
+    /** A shell that starts in [cwd]. Without one, Rex starts it in its default directory. */
+    private fun shellLayout(cwd: String? = null) = buildJsonObject {
+        put("block", buildJsonObject {
+            put("flavor", "$TERMINAL.shell")
+            if (cwd != null) put("options", buildJsonObject { put("cwd", cwd) })
+        })
     }
 }
 

@@ -164,6 +164,7 @@ editor at the new key's fingerprint and Trust.
   key row and the dock, until it is closed. Send pastes the text into the pane, then presses
   Return and clears the field. If the user cancels a paste that asks first, the text stays.
   Closing the field gives the keys back to the terminal.
+- A new tab and a split start in the directory of the pane they come from, as in Rex.
 - Closing a session's last tab, or the last pane of its last tab, ends the session, as on the
   desktop, and the confirmation says so.
 - Files go to the computer from Send files in the actions sheet, from images the keyboard inserts,

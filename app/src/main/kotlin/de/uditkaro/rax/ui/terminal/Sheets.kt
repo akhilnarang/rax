@@ -128,7 +128,7 @@ fun ActionsSheet(
                         SheetRow(R.drawable.ic_add, stringResource(R.string.action_new_tab)) {
                             dismissThen {
                                 vm.openPane {
-                                    val (w, b) = it.newTab(sid)
+                                    val (w, b) = it.newTab(sid, from = blockId)
                                     if (w != null && b != null) PaneTarget(w, b) else null
                                 }
                             }
