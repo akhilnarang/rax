@@ -58,7 +58,10 @@ data class Access(
 )
 
 @Immutable
-data class SessionGroup(val id: String, val name: String, val tabs: List<TabRow>)
+data class SessionGroup(val hostId: String, val id: String, val name: String, val tabs: List<TabRow>) {
+    /** Names the session among the sessions of every host. */
+    val key: String get() = "$hostId/$id"
+}
 
 @Immutable
 data class TabRow(

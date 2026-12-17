@@ -1,13 +1,23 @@
 package de.uditkaro.rax.ui.home
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +28,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,7 +37,10 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -46,19 +60,24 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import de.uditkaro.rax.R
 import de.uditkaro.rax.data.Host
 import de.uditkaro.rax.theme.Rax
 import de.uditkaro.rax.theme.RaxType
 import de.uditkaro.rax.ui.components.ActionRow
+import de.uditkaro.rax.ui.components.ConfirmDialog
 import de.uditkaro.rax.ui.components.Group
+import de.uditkaro.rax.ui.components.Hairline
 import de.uditkaro.rax.ui.components.IconAction
 import de.uditkaro.rax.ui.components.LargeTitleScreen
 import de.uditkaro.rax.ui.components.Metrics
 import de.uditkaro.rax.ui.components.PrimaryButton
 import de.uditkaro.rax.ui.components.ProgramGlyph
 import de.uditkaro.rax.ui.components.RaxIcon
+import de.uditkaro.rax.ui.components.RenameDialog
 import de.uditkaro.rax.ui.components.RowBase
 import de.uditkaro.rax.ui.components.SectionHeader
 import de.uditkaro.rax.ui.components.StatusDot
@@ -69,12 +88,19 @@ class HomeActions(
     val editHost: (Host) -> Unit,
     val connect: (Host) -> Unit,
     val newSession: (Host) -> Unit,
+    val newTab: (SessionGroup) -> Unit,
+    val renameSession: (SessionGroup, name: String) -> Unit,
+    val copySessionLink: (SessionGroup) -> Unit,
+    /** Moves the session one place up or down among its host's sessions. */
+    val moveSession: (SessionGroup, up: Boolean) -> Unit,
+    val endSession: (SessionGroup) -> Unit,
     val allow: (Host, Need) -> Unit,
     val settings: () -> Unit,
     val tailscale: () -> Unit,
     val refresh: () -> Unit,
 )
 
+/** [creating] holds the ID of each host that gets a new session, and the key of each session that gets a new tab. */
 @Composable
 fun HomeScreen(
     state: HomeState,
@@ -85,6 +111,7 @@ fun HomeScreen(
     refreshing: Boolean = false,
 ) {
     val empty = state.hosts.isEmpty()
+    val folds = remember { Folds() }
     LargeTitleScreen(
         title = stringResource(if (empty) R.string.welcome_title else R.string.home_title),
         onBack = null,
@@ -107,7 +134,7 @@ fun HomeScreen(
                 }
             }
         }
-        state.hosts.forEach { card -> host(card, actions, creating = card.host.id in creating) }
+        state.hosts.forEach { card -> host(card, actions, creating, folds) }
     }
 }
 
@@ -135,22 +162,47 @@ private fun SettingsAction(updateAvailable: Boolean, onClick: () -> Unit) {
     }
 }
 
-private fun LazyListScope.host(card: HostCard, actions: HomeActions, creating: Boolean) {
-    item(key = "host-${card.host.id}") { HostHeader(card, actions, creating) }
+/** How many sessions are folding their tabs away or unfolding them. */
+@Stable
+private class Folds {
+    var running by mutableIntStateOf(0)
+}
+
+/**
+ * Animates an item's own arrival, leaving and moves. While a session folds, the items below it follow its edge
+ * frame by frame, and an animation of their own would trail behind that edge.
+ */
+private fun LazyItemScope.animated(folds: Folds): Modifier = Modifier.animateItem(
+    placementSpec = if (folds.running > 0) null else spring(stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntOffset.VisibilityThreshold),
+)
+
+private fun LazyListScope.host(card: HostCard, actions: HomeActions, creating: Set<String>, folds: Folds) {
+    val creatingSession = card.host.id in creating
+    item(key = "host-${card.host.id}") { HostHeader(card, actions, creatingSession) }
     if (card.link == Link.Connecting) {
-        item(key = "host-${card.host.id}-loading") { SessionsPlaceholder(Modifier.animateItem()) }
+        item(key = "host-${card.host.id}-loading") { SessionsPlaceholder(animated(folds)) }
     }
     if (card.link is Link.Online && card.sessions.isEmpty()) {
         item(key = "host-${card.host.id}-empty") {
-            Group(Modifier.animateItem().padding(top = 8.dp)) {
+            Group(animated(folds).padding(top = 8.dp)) {
                 row {
-                    ActionRow(stringResource(R.string.session_new), { actions.newSession(card.host) }, icon = R.drawable.ic_add, enabled = !creating)
+                    ActionRow(stringResource(R.string.session_new), { actions.newSession(card.host) }, icon = R.drawable.ic_add, enabled = !creatingSession)
                 }
             }
         }
     }
-    card.sessions.forEach { session ->
-        item(key = "session-${card.host.id}-${session.id}") { SessionGroupView(session, actions, Modifier.animateItem()) }
+    card.sessions.forEachIndexed { i, session ->
+        item(key = "session-${card.host.id}-${session.id}") {
+            SessionGroupView(
+                session,
+                actions,
+                canMoveUp = i > 0,
+                canMoveDown = i < card.sessions.lastIndex,
+                creatingTab = session.key in creating,
+                folds,
+                animated(folds),
+            )
+        }
     }
 }
 
@@ -305,47 +357,135 @@ private fun LinkMark(link: Link) {
     }
 }
 
+/** What a session's menu asks before it acts. */
+private enum class SessionAsk { Rename, End }
+
+/**
+ * A session's name over its tabs. A tap on the name folds the tabs away or unfolds them, and a long press opens
+ * the session's menu.
+ */
 @Composable
-private fun SessionGroupView(session: SessionGroup, actions: HomeActions, modifier: Modifier = Modifier) {
+private fun SessionGroupView(
+    session: SessionGroup,
+    actions: HomeActions,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    creatingTab: Boolean,
+    folds: Folds,
+    modifier: Modifier = Modifier,
+) {
     val c = Rax.colors
     var open by rememberSaveable(session.id) { mutableStateOf(true) }
-    Column(modifier.animateContentSize()) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clickable(role = Role.Button, onClickLabel = stringResource(if (open) R.string.collapse else R.string.expand)) { open = !open }
-                .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                session.name,
-                Modifier.weight(1f),
-                style = RaxType.subhead,
-                color = c.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (!open) {
+    val fold = updateTransition(open, label = "fold")
+    if (fold.currentState != fold.targetState) {
+        DisposableEffect(folds) {
+            folds.running++
+            onDispose { folds.running-- }
+        }
+    }
+    val chevronTurn by fold.animateFloat(label = "chevron") { if (it) 0f else -90f }
+    var menu by remember { mutableStateOf(false) }
+    var ask by remember { mutableStateOf<SessionAsk?>(null) }
+    Column(modifier) {
+        Box {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .combinedClickable(
+                        role = Role.Button,
+                        onClickLabel = stringResource(if (open) R.string.collapse else R.string.expand),
+                        onLongClickLabel = stringResource(R.string.session_actions),
+                        onLongClick = { menu = true },
+                    ) { open = !open }
+                    .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    androidx.compose.ui.res.pluralStringResource(R.plurals.tab_count, session.tabs.size, session.tabs.size),
-                    Modifier.padding(end = 6.dp),
-                    style = RaxType.footnote,
+                    session.name,
+                    Modifier.weight(1f),
+                    style = RaxType.subhead,
                     color = c.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                fold.AnimatedVisibility(visible = { !it }, enter = fadeIn(), exit = fadeOut()) {
+                    Text(
+                        androidx.compose.ui.res.pluralStringResource(R.plurals.tab_count, session.tabs.size, session.tabs.size),
+                        Modifier.padding(end = 6.dp),
+                        style = RaxType.footnote,
+                        color = c.textSecondary,
+                    )
+                }
+                if (creatingTab) {
+                    CircularProgressIndicator(Modifier.size(20.dp).padding(2.dp), color = c.textSecondary, strokeWidth = 2.dp)
+                } else {
+                    RaxIcon(
+                        R.drawable.ic_expand_more,
+                        null,
+                        Modifier.rotate(chevronTurn),
+                        tint = c.textTertiary,
+                        size = 20.dp,
+                    )
+                }
+            }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, offset = DpOffset(Metrics.screenPadding, 0.dp)) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.action_new_tab)) },
+                    onClick = { menu = false; actions.newTab(session) },
+                    enabled = !creatingTab,
+                )
+                Hairline(Modifier.padding(vertical = 4.dp))
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.action_rename_session)) },
+                    onClick = { menu = false; ask = SessionAsk.Rename },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.action_copy_session_link)) },
+                    onClick = { menu = false; actions.copySessionLink(session) },
+                )
+                Hairline(Modifier.padding(vertical = 4.dp))
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.action_move_session_up)) },
+                    onClick = { menu = false; actions.moveSession(session, true) },
+                    enabled = canMoveUp,
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.action_move_session_down)) },
+                    onClick = { menu = false; actions.moveSession(session, false) },
+                    enabled = canMoveDown,
+                )
+                Hairline(Modifier.padding(vertical = 4.dp))
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.action_end_session), color = c.danger) },
+                    onClick = { menu = false; ask = SessionAsk.End },
                 )
             }
-            RaxIcon(
-                R.drawable.ic_expand_more,
-                null,
-                Modifier.rotate(if (open) 0f else -90f),
-                tint = c.textTertiary,
-                size = 20.dp,
-            )
         }
-        if (open) {
-            Group(dividerInset = 64.dp) {
+        fold.AnimatedVisibility(
+            visible = { it },
+            enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+            exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+        ) {
+            Group(Modifier.animateContentSize(), dividerInset = 64.dp) {
                 session.tabs.forEach { tab -> row { TabRowView(tab, actions.openTab, showSession = false) } }
             }
         }
+    }
+    when (ask) {
+        SessionAsk.Rename -> RenameDialog(
+            stringResource(R.string.action_rename_session),
+            session.name,
+            { actions.renameSession(session, it) },
+            { ask = null },
+        )
+        SessionAsk.End -> ConfirmDialog(
+            stringResource(R.string.confirm_end_session, session.name),
+            stringResource(R.string.confirm_end_session_body),
+            stringResource(R.string.action_end_session),
+            { actions.endSession(session) },
+            { ask = null },
+        )
+        null -> {}
     }
 }
 

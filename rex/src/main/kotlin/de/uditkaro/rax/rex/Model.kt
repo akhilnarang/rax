@@ -29,6 +29,12 @@ data class SessionView(
         get() = tabs.flatMap { w -> w.allBlocks.filter { it.isTerminal }.mapNotNull { it.id } }.toSet()
 }
 
+/**
+ * The link Rex's apps copy for a session, such as `rex://session/session:0123…`. Opening it in one of them
+ * shows the session on any host that device has saved.
+ */
+fun sessionLink(sessionId: String): String = "rex://session/$sessionId"
+
 @Serializable
 data class WindowView(
     @SerialName("window_id") val id: String? = null,

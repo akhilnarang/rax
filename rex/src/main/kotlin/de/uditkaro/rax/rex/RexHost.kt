@@ -621,6 +621,14 @@ class RexHost(
         client.call("session.destroy", buildJsonObject { put("session_id", sessionId) })
     }
 
+    /** Moves the session to just before [before] in the order that every client shows, or to the end. */
+    suspend fun moveSession(sessionId: String, before: String?) {
+        client.call("session.move", buildJsonObject {
+            put("session_id", sessionId)
+            if (before != null) put("before_session_id", before)
+        })
+    }
+
     /**
      * Opens a tab without moving the desktop to it; returns its window and first block. Like a new tab in Rex's
      * app, it starts in the directory of the pane it comes from, [from].

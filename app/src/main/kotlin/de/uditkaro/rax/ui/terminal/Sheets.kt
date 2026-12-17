@@ -15,7 +15,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -30,9 +29,8 @@ import de.uditkaro.rax.ui.components.RaxIcon
 import de.uditkaro.rax.ui.components.RenameDialog
 import de.uditkaro.rax.ui.components.RowBase
 import de.uditkaro.rax.ui.components.SectionHeader
-import de.uditkaro.rax.ui.showActionFailed
+import de.uditkaro.rax.ui.runAction
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 private enum class Pending { RenamePane, RenameTab, RenameSession, ClosePane, CloseTab, EndSession }
@@ -62,19 +60,7 @@ fun ActionsSheet(
     // As on the desktop, a session without tabs ends.
     val lastTab = tabs.size == 1
     val lastPane = lastTab && tabs.first().allBlocks.size == 1
-    val context = LocalContext.current.applicationContext
-    // The sheet is gone by the time an action fails, so the failure shows as a toast.
-    fun run(block: suspend () -> Unit) {
-        graph.scope.launch(Dispatchers.Main) {
-            try {
-                block()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                showActionFailed(context, e)
-            }
-        }
-    }
+    fun run(block: suspend () -> Unit) = graph.runAction(block)
 
     val scope = rememberCoroutineScope()
     var closing by remember { mutableStateOf(false) }

@@ -538,6 +538,7 @@ fun buildHome(r: Resources, hosts: List<Host>, states: Map<String, HostState>, a
         val sessions = if (link !is Link.Online) emptyList() else state?.sessions.orEmpty().map { s ->
             val name = s.info.label
             SessionGroup(
+                hostId = host.id,
                 id = s.info.id,
                 name = name,
                 tabs = s.view?.tabs.orEmpty().mapIndexedNotNull { i, w -> tabRow(r, host.id, s.info.id, name, w, i, state!!.blocks) },

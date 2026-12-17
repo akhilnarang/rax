@@ -113,6 +113,13 @@ and two tabs stand in for them, so nothing moves when the sessions arrive. The "
 appears only when there are at least two sessions; with one session, the waiting tab's own row is
 enough.
 
+A tap on a session's name folds its tabs away or unfolds them. The tabs shrink and grow from the
+name, the arrow turns, and the rows below follow the edge. While a session folds, those rows have
+their own move animation off (`Folds` in `HomeScreen.kt`), because it would trail behind the edge.
+A long press on the name opens the session's menu: New tab, Rename session, Copy session link,
+Move session up and down, and End session. Moving changes the order on the computer, which is the
+same for every device.
+
 Pulling Home down refreshes it, with Android's circle below the top bar (`LargeTitleScreen`'s
 `onRefresh`). See `rex-protocol` for what a refresh does.
 

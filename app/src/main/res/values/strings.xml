@@ -173,7 +173,11 @@
     <string name="action_rename_tab">Rename tab</string>
     <string name="action_close_tab">Close tab</string>
     <string name="action_rename_session">Rename session</string>
+    <string name="action_copy_session_link">Copy session link</string>
+    <string name="action_move_session_up">Move session up</string>
+    <string name="action_move_session_down">Move session down</string>
     <string name="action_end_session">End session</string>
+    <string name="session_actions">Show session actions</string>
     <string name="action_failed_offline">Couldn’t reach the computer.</string>
     <string name="action_failed">Rex couldn’t do that.</string>
     <string name="confirm_close_pane">Close %1$s?</string>

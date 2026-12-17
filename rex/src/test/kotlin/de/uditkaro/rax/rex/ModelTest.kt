@@ -15,4 +15,12 @@ class ModelTest {
         assertNull(block(" ").userLabel)
         assertNull(block(null).userLabel)
     }
+
+    @Test
+    fun aSessionLinkHoldsTheSessionIdAsRexGivesIt() {
+        assertEquals(
+            "rex://session/session:01234567-89ab-cdef-0123-456789abcde1",
+            sessionLink("session:01234567-89ab-cdef-0123-456789abcde1"),
+        )
+    }
 }

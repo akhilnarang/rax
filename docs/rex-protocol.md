@@ -365,6 +365,11 @@ Rax can offer these as suggestions. Endpoints use the `-S` forms, such as `studi
 `session.list` → `{"sessions":[{"session_id","label"}]}` in user order (creation order, changed by `session.move`).
 `session.bootstrap` and `session.attach_all` return the same list.
 
+Rex's apps link to a session as `rex://session/<session_id>`, with the ID as the API gives it, such as
+`rex://session/session:01234567-89ab-cdef-0123-456789abcde1` (a link that Rex for Mac copied). Copy Session
+Link in a session's menu copies one, and opening one shows that session on any host the device has saved
+(Rex's changelog).
+
 ### 4.3 Session view
 
 `session.view` (or the `view` in `session.attach` / `session.bootstrap`) is the whole layout:

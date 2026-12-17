@@ -1,6 +1,10 @@
 package de.uditkaro.rax.ui.home
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.res.Resources
+import android.os.Build
+import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -14,10 +18,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import de.uditkaro.rax.AppGraph
+import de.uditkaro.rax.R
 import de.uditkaro.rax.data.Host
 import de.uditkaro.rax.rex.HostState
+import de.uditkaro.rax.rex.sessionLink
 import de.uditkaro.rax.ui.Screen
 import de.uditkaro.rax.ui.SystemActions
+import de.uditkaro.rax.ui.runAction
 import de.uditkaro.rax.ui.showActionFailed
 import de.uditkaro.rax.ui.tailnet.rememberTailnetSignIn
 import de.uditkaro.rax.ui.terminal.rememberTerminalFontFamily
@@ -51,6 +58,23 @@ fun HomeRoute(graph: AppGraph, system: SystemActions, open: (Screen) -> Unit) {
     var creating by remember { mutableStateOf(emptySet<String>()) }
     var refreshing by remember { mutableStateOf(false) }
     val actions = remember(graph, system, signIn, scope) {
+        // A host makes one session at a time, and a session one tab, with a spinner where it was asked for.
+        fun create(key: String, make: suspend () -> Unit) {
+            if (key in creating) return
+            creating = creating + key
+            scope.launch {
+                try {
+                    make()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    showActionFailed(context, e)
+                } finally {
+                    creating = creating - key
+                }
+            }
+        }
+        fun rexOf(session: SessionGroup) = graph.connections.get(session.hostId)?.rex
         HomeActions(
             openTab = { tab ->
                 currentOpen(Screen.Terminal(tab.hostId, tab.sessionId, tab.tabId, tab.paneId))
@@ -60,21 +84,38 @@ fun HomeRoute(graph: AppGraph, system: SystemActions, open: (Screen) -> Unit) {
             connect = { host -> graph.retry(host) },
             newSession = newSession@{ host ->
                 val rex = graph.connections.get(host.id)?.rex ?: return@newSession
-                if (host.id in creating) return@newSession
-                creating = creating + host.id
-                scope.launch {
-                    try {
-                        val (sessionId, windowId, blockId) = rex.createSession()
-                        if (windowId != null) currentOpen(Screen.Terminal(host.id, sessionId, windowId, blockId))
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        showActionFailed(context, e)
-                    } finally {
-                        creating = creating - host.id
-                    }
+                create(host.id) {
+                    val (sessionId, windowId, blockId) = rex.createSession()
+                    if (windowId != null) currentOpen(Screen.Terminal(host.id, sessionId, windowId, blockId))
                 }
             },
+            newTab = newTab@{ session ->
+                val rex = rexOf(session) ?: return@newTab
+                create(session.key) {
+                    // The tab starts in the directory of the pane that the session's active tab shows.
+                    val view = rex.state.value.session(session.id)?.view
+                    val from = view?.tabs?.firstOrNull { it.id == view.activeWindowId }?.primaryBlockId
+                    val (windowId, blockId) = rex.newTab(session.id, from)
+                    if (windowId != null) currentOpen(Screen.Terminal(session.hostId, session.id, windowId, blockId))
+                }
+            },
+            renameSession = { session, name -> rexOf(session)?.let { rex -> graph.runAction { rex.renameSession(session.id, name) } } },
+            copySessionLink = { session ->
+                val clip = ClipData.newPlainText(session.name, sessionLink(session.id))
+                context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+                // Android 13 and later show what was copied by themselves.
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) Toast.makeText(context, R.string.copied, Toast.LENGTH_SHORT).show()
+            },
+            moveSession = moveSession@{ session, up ->
+                val rex = rexOf(session) ?: return@moveSession
+                val ids = rex.state.value.sessions.map { it.info.id }
+                val at = ids.indexOf(session.id)
+                if (at < 0 || at == (if (up) 0 else ids.lastIndex)) return@moveSession
+                // Rex places a session before another one, or at the end when it names none.
+                val before = if (up) ids[at - 1] else ids.getOrNull(at + 2)
+                graph.runAction { rex.moveSession(session.id, before) }
+            },
+            endSession = { session -> rexOf(session)?.let { rex -> graph.runAction { rex.endSession(session.id) } } },
             allow = { host, need ->
                 when (need) {
                     Need.TailscaleSignIn -> signIn()
