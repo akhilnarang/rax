@@ -20,8 +20,6 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import de.uditkaro.rax.AppGraph
 import de.uditkaro.rax.R
-import de.uditkaro.rax.data.Host
-import de.uditkaro.rax.rex.HostState
 import de.uditkaro.rax.rex.sessionLink
 import de.uditkaro.rax.ui.Screen
 import de.uditkaro.rax.ui.SystemActions
@@ -156,6 +154,7 @@ fun HomeRoute(graph: AppGraph, system: SystemActions, open: (Screen) -> Unit, si
             side = side,
             updateAvailable = update !is UpdateState.None,
             refreshing = refreshing,
+            signingIn = signIn.running,
         )
     } else {
         HomeScreen(
@@ -166,30 +165,32 @@ fun HomeRoute(graph: AppGraph, system: SystemActions, open: (Screen) -> Unit, si
             folds = folds,
             updateAvailable = update !is UpdateState.None,
             refreshing = refreshing,
+            signingIn = signIn.running,
         )
     }
 }
 
 /**
- * Home as the hosts and their connections change, built off the main thread. Null until the hosts
- * are read.
+ * Home as the hosts and their connections change, built off the main thread while Home is on screen. Null
+ * until the hosts are read.
  */
-private class HomeViewModel(private val graph: AppGraph, private val r: Resources) : ViewModel() {
+private class HomeViewModel(private val graph: AppGraph, r: Resources) : ViewModel() {
+    private val builder = HomeBuilder(r)
+
     val home: StateFlow<HomeState?> = combine(graph.connections.hosts, graph.connections.states, graph.access) { hosts, states, access ->
-        hosts?.let { build(it, states, access) }
+        hosts?.let { builder.build(it, states, access) }
     }
         .flowOn(Dispatchers.Default)
         .conflate()
-        .stateIn(viewModelScope, SharingStarted.Eagerly, homeNow())
-
-    private fun build(hosts: List<Host>, states: Map<String, HostState>, access: Access): HomeState =
-        buildHome(r, hosts, states, access)
+        // The wait keeps the flow going while the activity is made again, as after a rotation.
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_WAIT_MS), homeNow())
 
     /** Home as it is now, for the first frame. */
     private fun homeNow(): HomeState? {
         val hosts = graph.connections.hosts.value ?: return null
-        return build(hosts, graph.connections.states.value, graph.access.value)
+        return builder.build(hosts, graph.connections.states.value, graph.access.value)
     }
 }
 
 private const val MIN_REFRESH_MS = 600L
+private const val STOP_WAIT_MS = 5_000L

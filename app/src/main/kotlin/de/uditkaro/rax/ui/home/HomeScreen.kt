@@ -2,6 +2,7 @@ package de.uditkaro.rax.ui.home
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.MutableTransitionState
@@ -24,6 +25,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
@@ -63,6 +66,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -74,12 +78,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -105,6 +113,7 @@ import de.uditkaro.rax.ui.components.RowBase
 import de.uditkaro.rax.ui.components.SectionHeader
 import de.uditkaro.rax.ui.components.StatusDot
 import de.uditkaro.rax.ui.components.WorkingDots
+import de.uditkaro.rax.ui.components.glyphSize
 
 class HomeActions(
     val openTab: (TabRow) -> Unit,
@@ -139,7 +148,10 @@ class SideList(
     fun shows(tab: TabRow) = tab.hostId == hostId && tab.sessionId == sessionId && tab.tabId == tabId
 }
 
-/** [creating] holds the ID of each host that gets a new session, and the key of each session that gets a new tab. */
+/**
+ * [creating] holds the ID of each host that gets a new session, and the key of each session that gets a new tab.
+ * [signingIn] is true while a Tailscale sign-in that Home started is under way.
+ */
 @Composable
 internal fun HomeScreen(
     state: HomeState,
@@ -149,6 +161,7 @@ internal fun HomeScreen(
     folds: Folds,
     updateAvailable: Boolean = false,
     refreshing: Boolean = false,
+    signingIn: Boolean = false,
 ) {
     val empty = state.hosts.isEmpty()
     LargeTitleScreen(
@@ -165,15 +178,17 @@ internal fun HomeScreen(
         }
         if (state.waiting.isNotEmpty()) {
             item(key = "waiting") {
-                SectionHeader(stringResource(R.string.home_waiting))
-                Group(dividerInset = 64.dp) {
-                    state.waiting.forEach { tab ->
-                        row { TabRowView(tab, actions.openTab, showSession = true) }
+                Column(animated(folds)) {
+                    SectionHeader(stringResource(R.string.home_waiting))
+                    Group(dividerInset = TAB_INSET) {
+                        state.waiting.forEach { tab ->
+                            row { TabRowView(tab, actions.openTab, showSession = true) }
+                        }
                     }
                 }
             }
         }
-        state.hosts.forEach { card -> host(card, actions, creating, folds, side = null) }
+        state.hosts.forEach { card -> host(card, actions, creating, folds, side = null, signingIn) }
     }
 }
 
@@ -191,6 +206,7 @@ internal fun HomeSideList(
     side: SideList,
     updateAvailable: Boolean = false,
     refreshing: Boolean = false,
+    signingIn: Boolean = false,
 ) {
     val c = Rax.colors
     Column(
@@ -223,13 +239,13 @@ internal fun HomeSideList(
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottom)) {
                 if (state.waiting.isNotEmpty()) {
                     item(key = "waiting") {
-                        Column {
+                        Column(animated(folds)) {
                             SideHeader(stringResource(R.string.home_waiting))
                             state.waiting.forEach { tab -> SideTab(tab, side, actions.openTab, showSession = true) }
                         }
                     }
                 }
-                state.hosts.forEach { card -> host(card, actions, creating, folds, side) }
+                state.hosts.forEach { card -> host(card, actions, creating, folds, side, signingIn) }
             }
         }
     }
@@ -309,17 +325,24 @@ private fun SessionRow(arrives: Boolean, folds: Folds, content: @Composable () -
 }
 
 /** A host and its sessions. With [side], they are rows of the list next to an open tab. */
-private fun LazyListScope.host(card: HostCard, actions: HomeActions, creating: Set<String>, folds: Folds, side: SideList?) {
+private fun LazyListScope.host(card: HostCard, actions: HomeActions, creating: Set<String>, folds: Folds, side: SideList?, signingIn: Boolean) {
     val creatingSession = card.host.id in creating
-    item(key = "host-${card.host.id}") { HostHeader(card, actions, creatingSession, compact = side != null) }
-    if (card.link == Link.Connecting) {
-        item(key = "host-${card.host.id}-loading") { SessionsPlaceholder(animated(folds), cards = side == null) }
+    item(key = "host-${card.host.id}") {
+        HostHeader(card, actions, creatingSession, compact = side != null, signingIn, animated(folds))
     }
-    if (card.link is Link.Online && card.sessions.isEmpty()) {
+    if (!card.listed && card.link == Link.Connecting) {
+        item(key = "host-${card.host.id}-loading") { SessionsPlaceholder(side = side != null, animated(folds)) }
+    }
+    if (card.listed && card.sessions.isEmpty()) {
         item(key = "host-${card.host.id}-empty") {
             Group(animated(folds).padding(top = 8.dp)) {
                 row {
-                    ActionRow(stringResource(R.string.session_new), { actions.newSession(card.host) }, icon = R.drawable.ic_add, enabled = !creatingSession)
+                    ActionRow(
+                        stringResource(R.string.session_new),
+                        { actions.newSession(card.host) },
+                        icon = R.drawable.ic_add,
+                        enabled = card.link is Link.Online && !creatingSession,
+                    )
                 }
             }
         }
@@ -341,38 +364,45 @@ private fun LazyListScope.host(card: HostCard, actions: HomeActions, creating: S
 }
 
 /**
- * Stands in for a host's sessions while Rax connects to it, with the same sizes as a session's
- * name and two of its tabs, so nothing moves when the sessions arrive.
+ * Stands in for a host's sessions until they first arrive. It is built from the rows of a session's name and two
+ * of its tabs in the list it is in, so nothing moves when the sessions arrive.
  */
 @Composable
-private fun SessionsPlaceholder(modifier: Modifier = Modifier, cards: Boolean = true) {
-    val c = Rax.colors
-    val pulse by rememberInfiniteTransition(label = "placeholder").animateFloat(
-        initialValue = 1f,
-        targetValue = 0.5f,
-        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
-        label = "pulse",
-    )
-    fun Modifier.shape(width: Dp, height: Dp, alpha: Float, shape: Shape) =
-        size(width, height).graphicsLayer { this.alpha = pulse }.background(c.text.copy(alpha = alpha), shape)
-    fun Modifier.bar(width: Dp, height: Dp, alpha: Float) = shape(width, height, alpha, RoundedCornerShape(height / 2))
+private fun SessionsPlaceholder(side: Boolean, modifier: Modifier = Modifier) {
+    val pulse = rememberPulse()
     Column(modifier.clearAndSetSemantics {}) {
-        Box(Modifier.padding(start = 20.dp, top = 14.dp, bottom = 8.dp).height(20.dp), contentAlignment = Alignment.CenterStart) {
-            Box(Modifier.bar(64.dp, 10.dp, 0.09f))
+        SessionHeaderRow {
+            Box(Modifier.weight(1f)) { LinePlaceholder(RaxType.subhead, 64.dp, 10.dp, 0.09f, pulse) }
+            Spacer(Modifier.size(SESSION_ICON))
         }
-        Column(
-            Modifier
-                .padding(horizontal = if (cards) Metrics.screenPadding else 4.dp)
-                .fillMaxWidth()
-                .clip(Metrics.groupShape)
-                .background(if (cards) c.card else Color.Transparent),
-        ) {
-            listOf(92.dp to 148.dp, 124.dp to 104.dp).forEach { (title, detail) ->
-                RowBase(onClick = null) {
-                    Box(Modifier.shape(36.dp, 36.dp, 0.06f, RoundedCornerShape(percent = 25)))
-                    Column {
-                        Box(Modifier.height(22.dp), contentAlignment = Alignment.CenterStart) { Box(Modifier.bar(title, 10.dp, 0.10f)) }
-                        Box(Modifier.height(18.dp), contentAlignment = Alignment.CenterStart) { Box(Modifier.bar(detail, 8.dp, 0.06f)) }
+        TabPlaceholders(side, if (side) Modifier else SessionCard, pulse)
+    }
+}
+
+/** Stands in for the tabs of a session until Rex sends them, as two rows of the list it is in. */
+@Composable
+private fun TabPlaceholders(side: Boolean, modifier: Modifier = Modifier, pulse: State<Float> = rememberPulse()) {
+    val tile = Rax.colors.text.copy(alpha = 0.06f)
+    val rows = listOf(92.dp to 148.dp, 124.dp to 104.dp)
+    if (side) {
+        Column(modifier.clearAndSetSemantics {}) {
+            rows.forEach { (title, _) ->
+                SideTabRow {
+                    Box(Modifier.glyphSize(SIDE_TILE).placeholder(tile, pulse, TileShape))
+                    Column(Modifier.weight(1f).then(SideTabText)) { LinePlaceholder(RaxType.bodyStrong, title, 10.dp, 0.10f, pulse) }
+                }
+            }
+        }
+    } else {
+        GroupRows(modifier.clearAndSetSemantics {}, dividerInset = TAB_INSET) {
+            rows.forEach { (title, detail) ->
+                row {
+                    RowBase(onClick = null) {
+                        Box(Modifier.glyphSize(TAB_TILE).placeholder(tile, pulse, TileShape))
+                        Column {
+                            LinePlaceholder(RaxType.bodyStrong, title, 10.dp, 0.10f, pulse)
+                            LinePlaceholder(RaxType.footnote, detail, 8.dp, 0.06f, pulse)
+                        }
                     }
                 }
             }
@@ -380,12 +410,44 @@ private fun SessionsPlaceholder(modifier: Modifier = Modifier, cards: Boolean = 
     }
 }
 
+/** How placeholders pulse while they wait. */
+@Composable
+private fun rememberPulse(): State<Float> = rememberInfiniteTransition(label = "placeholder").animateFloat(
+    initialValue = 1f,
+    targetValue = 0.5f,
+    animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+    label = "pulse",
+)
+
+/** A placeholder shape in [color], which pulses with [pulse]. */
+private fun Modifier.placeholder(color: Color, pulse: State<Float>, shape: Shape): Modifier =
+    graphicsLayer { alpha = pulse.value }.background(color, shape)
+
+/**
+ * Stands in for one line of text in [style], as tall as that line at the user's font size, with a bar in the text
+ * colour at [alpha] in it.
+ */
+@Composable
+private fun LinePlaceholder(style: TextStyle, width: Dp, thickness: Dp, alpha: Float, pulse: State<Float>) {
+    val height = with(LocalDensity.current) { style.lineHeight.toDp() }
+    Box(Modifier.height(height), contentAlignment = Alignment.CenterStart) {
+        Box(Modifier.size(width, thickness).placeholder(Rax.colors.text.copy(alpha = alpha), pulse, RoundedCornerShape(thickness / 2)))
+    }
+}
+
 /** A host's name, its connection and its menu. [compact] is for the list next to an open tab. */
 @Composable
-private fun HostHeader(card: HostCard, actions: HomeActions, creating: Boolean, compact: Boolean) {
+private fun HostHeader(
+    card: HostCard,
+    actions: HomeActions,
+    creating: Boolean,
+    compact: Boolean,
+    signingIn: Boolean,
+    modifier: Modifier = Modifier,
+) {
     val c = Rax.colors
     var menu by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = if (compact) 16.dp else 28.dp, bottom = if (compact) 0.dp else 4.dp)) {
+    Column(modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = if (compact) 16.dp else 28.dp, bottom = if (compact) 0.dp else 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             LinkMark(card.link)
             Text(
@@ -435,31 +497,31 @@ private fun HostHeader(card: HostCard, actions: HomeActions, creating: Boolean, 
                         Need.HostKey, Need.JumpHostKey -> R.string.link_review
                     },
                 ),
+                busy = signingIn && link.need == Need.TailscaleSignIn,
             ) { actions.allow(card.host, link.need) }
             Link.Connecting, is Link.Online -> Unit
         }
     }
 }
 
-/** Why a host cannot be reached, under its name, with what the user can do about it. */
+/**
+ * Why a host cannot be reached, under its name, in full, with what the user can do about it. While that action is
+ * [busy], a spinner takes its place.
+ */
 @Composable
-private fun ProblemLine(message: String, action: String?, onAction: () -> Unit) {
+private fun ProblemLine(message: String, action: String?, busy: Boolean = false, onAction: () -> Unit) {
     val c = Rax.colors
-    Row(
-        Modifier.padding(start = 18.dp, end = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            message,
-            Modifier.weight(1f, fill = false),
-            style = RaxType.footnote,
-            color = c.textSecondary,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (action != null) {
-            Text(
+    // Each part has the same space above it, so the action stays level with the first line of the message.
+    Row(Modifier.padding(start = 18.dp, end = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(message, Modifier.weight(1f, fill = false).padding(vertical = 4.dp), style = RaxType.footnote, color = c.textSecondary)
+        when {
+            busy -> {
+                val line = with(LocalDensity.current) { RaxType.footnote.lineHeight.toDp() }
+                Box(Modifier.padding(vertical = 4.dp).height(line), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(14.dp), color = c.textSecondary, strokeWidth = 1.5.dp)
+                }
+            }
+            action != null -> Text(
                 action,
                 Modifier.clickable(role = Role.Button, onClick = onAction).padding(vertical = 4.dp),
                 style = RaxType.footnote,
@@ -515,26 +577,28 @@ private fun SessionGroupView(
     val fold = updateTransition(open, label = "fold")
     fold.MovesRowsBelow(folds)
     val chevronTurn by fold.animateFloat({ foldSpec() }, label = "chevron") { if (it) 0f else -90f }
-    // A row that comes while its session is open unfolds. The rows a session shows first, and those an unfolding
-    // session brings, are part of that.
+    // A folded session marks a tab that waits, as the tab's own row does.
+    val marked = !open && session.waiting
+    val chevronTint by animateColorAsState(if (marked) c.warning else c.textTertiary, foldSpec(), label = "chevron tint")
+    val needsYou = stringResource(R.string.home_waiting)
+    // A row that comes while its session is open unfolds. The rows a session shows first, also in the place of
+    // placeholders, and those an unfolding session brings, are part of that.
     val first = remember { booleanArrayOf(true) }
-    SideEffect { first[0] = false }
+    SideEffect { if (session.tabsStatus == TabsStatus.Loaded) first[0] = false }
     val arrives = !first[0] && fold.currentState && fold.targetState
     var menu by remember { mutableStateOf(false) }
     var ask by remember { mutableStateOf<SessionAsk?>(null) }
     Column(modifier) {
         Box {
-            Row(
+            SessionHeaderRow(
                 Modifier
-                    .fillMaxWidth()
                     .combinedClickable(
                         role = Role.Button,
                         onClickLabel = stringResource(if (open) R.string.collapse else R.string.expand),
                         onLongClickLabel = stringResource(R.string.session_actions),
                         onLongClick = { menu = true },
                     ) { folds.toggle(session) }
-                    .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .semantics { if (marked) stateDescription = needsYou },
             ) {
                 Text(
                     session.name,
@@ -545,22 +609,25 @@ private fun SessionGroupView(
                     overflow = TextOverflow.Ellipsis,
                 )
                 fold.AnimatedVisibility(visible = { !it }, enter = fadeIn(foldSpec()), exit = fadeOut(foldSpec())) {
-                    Text(
-                        androidx.compose.ui.res.pluralStringResource(R.plurals.tab_count, session.tabs.size, session.tabs.size),
-                        Modifier.padding(end = 6.dp),
-                        style = RaxType.footnote,
-                        color = c.textSecondary,
-                    )
+                    if (session.tabsStatus == TabsStatus.Loaded) {
+                        Text(
+                            pluralStringResource(R.plurals.tab_count, session.tabs.size, session.tabs.size),
+                            Modifier.padding(end = 6.dp),
+                            // The weight marks it too, since some themes' warning colour is close to their text.
+                            style = if (session.waiting) RaxType.footnoteStrong else RaxType.footnote,
+                            color = if (session.waiting) c.warning else c.textSecondary,
+                        )
+                    }
                 }
                 if (creatingTab) {
-                    CircularProgressIndicator(Modifier.size(20.dp).padding(2.dp), color = c.textSecondary, strokeWidth = 2.dp)
+                    CircularProgressIndicator(Modifier.size(SESSION_ICON).padding(2.dp), color = c.textSecondary, strokeWidth = 2.dp)
                 } else {
                     RaxIcon(
                         R.drawable.ic_expand_more,
                         null,
                         Modifier.rotate(chevronTurn),
-                        tint = c.textTertiary,
-                        size = 20.dp,
+                        tint = chevronTint,
+                        size = SESSION_ICON,
                     )
                 }
             }
@@ -600,18 +667,29 @@ private fun SessionGroupView(
         // The rows only get cut off at the edge that moves, so they are there as long as the items below move.
         val enter = expandVertically(foldSpec(), expandFrom = Alignment.Top)
         val exit = shrinkVertically(foldSpec(), shrinkTowards = Alignment.Top)
-        if (side == null) {
-            // The card keeps its round corners while it folds.
-            val card = Modifier.padding(horizontal = Metrics.screenPadding).clip(Metrics.groupShape)
-            fold.AnimatedVisibility(visible = { it }, modifier = card, enter = enter, exit = exit) {
-                GroupRows(dividerInset = 64.dp) {
-                    session.tabs.forEach { tab ->
-                        row { SessionRow(arrives, folds) { TabRowView(tab, actions.openTab, showSession = false) } }
+        when {
+            session.tabsStatus == TabsStatus.Loading ->
+                fold.AnimatedVisibility(visible = { it }, modifier = if (side == null) SessionCard else Modifier, enter = enter, exit = exit) {
+                    TabPlaceholders(side = side != null)
+                }
+            session.tabsStatus == TabsStatus.Failed ->
+                fold.AnimatedVisibility(visible = { it }, enter = enter, exit = exit) {
+                    Text(
+                        stringResource(R.string.session_tabs_failed),
+                        Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp),
+                        style = RaxType.footnote,
+                        color = c.textSecondary,
+                    )
+                }
+            side == null ->
+                fold.AnimatedVisibility(visible = { it }, modifier = SessionCard, enter = enter, exit = exit) {
+                    GroupRows(dividerInset = TAB_INSET) {
+                        session.tabs.forEach { tab ->
+                            row { SessionRow(arrives, folds) { TabRowView(tab, actions.openTab, showSession = false) } }
+                        }
                     }
                 }
-            }
-        } else {
-            Column {
+            else -> Column {
                 session.tabs.forEach { tab ->
                     SessionRow(arrives, folds) {
                         if (side.shows(tab)) {
@@ -649,7 +727,7 @@ private fun SessionGroupView(
 private fun TabRowView(tab: TabRow, onOpen: (TabRow) -> Unit, showSession: Boolean) {
     val c = Rax.colors
     RowBase(onClick = { onOpen(tab) }) {
-        ProgramGlyph(tab.tile, behind = tab.behind)
+        ProgramGlyph(tab.tile, behind = tab.behind, height = TAB_TILE)
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -706,19 +784,14 @@ private fun SideHeader(text: String) {
 private fun SideTab(tab: TabRow, side: SideList, onOpen: (TabRow) -> Unit, showSession: Boolean) {
     val c = Rax.colors
     val selected = side.shows(tab)
-    Row(
+    SideTabRow(
         Modifier
-            .padding(horizontal = 8.dp)
-            .fillMaxWidth()
-            .heightIn(min = Metrics.touch)
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) c.control else Color.Transparent)
-            .selectable(selected = selected, role = Role.Tab) { onOpen(tab) }
-            .padding(start = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .selectable(selected = selected, role = Role.Tab) { onOpen(tab) },
     ) {
-        ProgramGlyph(tab.tile, behind = tab.behind, height = 28.dp)
-        Column(Modifier.weight(1f).padding(start = 12.dp, top = 8.dp, bottom = 8.dp)) {
+        ProgramGlyph(tab.tile, behind = tab.behind, height = SIDE_TILE)
+        Column(Modifier.weight(1f).then(SideTabText)) {
             TitleLine(tab.title, if (showSession) tab.sessionName else tab.runs)
             if (tab.waiting && tab.detail != null) {
                 Text(tab.detail, style = RaxType.footnoteStrong, color = c.warning, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -737,6 +810,50 @@ private fun SideTab(tab: TabRow, side: SideList, onOpen: (TabRow) -> Unit, showS
         }
     }
 }
+
+/** A row of the list next to an open tab, which a tab and its placeholder share. [modifier] applies inside its margins. */
+@Composable
+private fun SideTabRow(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+    Row(
+        Modifier
+            .padding(horizontal = 8.dp)
+            .fillMaxWidth()
+            .heightIn(min = Metrics.touch)
+            .then(modifier)
+            .padding(start = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content,
+    )
+}
+
+/** Where the text of a [SideTabRow] goes. */
+private val SideTabText = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp)
+
+/** The row of a session's name, which a session and its placeholder share. */
+@Composable
+private fun SessionHeaderRow(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content,
+    )
+}
+
+/** The card of a session's tabs on a phone. It keeps its round corners while it folds. */
+private val SessionCard = Modifier.padding(horizontal = Metrics.screenPadding).clip(Metrics.groupShape)
+
+/** The size of the arrow and the spinner at the end of a session's name. */
+private val SESSION_ICON = 20.dp
+
+/** The height of a tab's tile in a session's card, and in the list next to an open tab. */
+private val TAB_TILE = 32.dp
+private val SIDE_TILE = 28.dp
+
+/** A tile's corners, as [ProgramGlyph] draws them. */
+private val TileShape = RoundedCornerShape(percent = 27)
+
+/** Where the lines between tab rows start, under the text. */
+private val TAB_INSET = 64.dp
 
 /** [title], and after it [detail] in what is left of the line. The title takes at most 70% of a line that has both. */
 @Composable

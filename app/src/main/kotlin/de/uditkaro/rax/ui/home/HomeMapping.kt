@@ -6,6 +6,7 @@ import de.uditkaro.rax.R
 import de.uditkaro.rax.connection.LocalNetwork
 import de.uditkaro.rax.data.Host
 import de.uditkaro.rax.data.SshSignIn
+import de.uditkaro.rax.rex.Attach
 import de.uditkaro.rax.rex.BlockFacts
 import de.uditkaro.rax.rex.HostState
 import de.uditkaro.rax.rex.ProcessInfo
@@ -14,6 +15,7 @@ import de.uditkaro.rax.rex.Problem
 import de.uditkaro.rax.rex.ProgramRecord
 import de.uditkaro.rax.rex.RexClient
 import de.uditkaro.rax.rex.RexEndpoint
+import de.uditkaro.rax.rex.SessionState
 import de.uditkaro.rax.rex.SshFailure
 import de.uditkaro.rax.rex.WindowView
 import de.uditkaro.rax.tailnet.TailnetStatus
@@ -353,7 +355,8 @@ private fun sshProblemText(r: Resources, problem: Problem.Ssh, host: Host, viaTa
     val signIn = (if (problem.jump) host.sshJumpSignIn else null) ?: host.sshSignIn
     // The first computer Rax dials is reached through the node, which says better why it failed.
     val first = problem.jump || jump == null
-    val detail = problem.detail.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }?.take(DETAIL_MAX)
+    val detail = problem.detail.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
+        ?.let { if (it.length > DETAIL_MAX) it.take(DETAIL_MAX - 1).trimEnd() + "…" else it }
     val lost = problem.reason == SshFailure.Reason.NoName || problem.reason == SshFailure.Reason.TimedOut ||
         problem.reason == SshFailure.Reason.Unreachable
     if (lost && host.tailnet && first) {
@@ -395,7 +398,7 @@ private fun sshProblemText(r: Resources, problem: Problem.Ssh, host: Host, viaTa
     }
 }
 
-/** The longest detail from the computer that a problem line shows. */
+/** The longest detail from the computer that a problem line shows, so that a long error stays a few lines tall. */
 private const val DETAIL_MAX = 160
 
 /** The tile of a pane with [facts]. */
@@ -485,7 +488,9 @@ private fun linkOf(r: Resources, host: Host, state: HostState?, access: Access):
     if (problem is Problem.Ssh && problem.reason == SshFailure.Reason.HostKeyChanged) {
         return Link.Blocked(if (problem.jump) Need.JumpHostKey else Need.HostKey)
     }
-    return Link.Offline(problemText(r, problem, host, access.tailscaleApp))
+    // Without a key or password to sign in with, trying again changes nothing until the user enters one.
+    val noSecret = problem is Problem.Ssh && problem.reason == SshFailure.Reason.NoSecret
+    return Link.Offline(problemText(r, problem, host, access.tailscaleApp), retryable = !noSecret)
 }
 
 /**
@@ -536,27 +541,61 @@ fun addressProblem(r: Resources, reason: RexEndpoint.Companion.Reason): String =
 )
 
 /**
- * Home for [hosts]. A host lists its sessions only while it is online, because what Rax knows from
- * before a drop can be out of date.
+ * The card of [host]. A host that was online keeps its last sessions while it connects again, as after a drop
+ * or after Rax was in the background, so its rows stay in place. They go once the host shows a problem,
+ * because a list from before it can be far out of date.
  */
-fun buildHome(r: Resources, hosts: List<Host>, states: Map<String, HostState>, access: Access): HomeState {
-    val cards = hosts.map { host ->
-        val state = states[host.id]
-        // Home waits for the first load, so rows do not change one by one as their facts arrive.
-        val link = hostLink(r, host, state, access).let { if (it is Link.Online && state?.loaded != true) Link.Connecting else it }
-        val sessions = if (link !is Link.Online) emptyList() else state?.sessions.orEmpty().map { s ->
-            val name = s.info.label
-            SessionGroup(
-                hostId = host.id,
-                id = s.info.id,
-                name = name,
-                tabs = s.view?.tabs.orEmpty().mapIndexedNotNull { i, w -> tabRow(r, host.id, s.info.id, name, w, i, state!!.blocks) },
-            )
+private fun hostCard(r: Resources, host: Host, state: HostState?, access: Access): HostCard {
+    val loaded = state?.loaded == true
+    // Home waits for the first load, so rows do not change one by one as their facts arrive.
+    val link = hostLink(r, host, state, access).let { if (it is Link.Online && !loaded) Link.Connecting else it }
+    val listed = loaded && (link is Link.Online || link == Link.Connecting)
+    val sessions = if (state == null || !listed) emptyList() else state.sessions.map { sessionGroup(r, host.id, it, state.blocks) }
+    return HostCard(host, link, sessions, listed)
+}
+
+private fun sessionGroup(r: Resources, hostId: String, session: SessionState, blocks: Map<String, BlockFacts>): SessionGroup {
+    val name = session.info.label
+    val view = session.view
+    return SessionGroup(
+        hostId = hostId,
+        id = session.info.id,
+        name = name,
+        tabs = view?.tabs.orEmpty().mapIndexedNotNull { i, w -> tabRow(r, hostId, session.info.id, name, w, i, blocks) },
+        tabsStatus = when {
+            view != null -> TabsStatus.Loaded
+            session.attach == Attach.Failed -> TabsStatus.Failed
+            else -> TabsStatus.Loading
+        },
+    )
+}
+
+/**
+ * Builds Home as the hosts and their states change. A host's card is built again only when the host, its
+ * state or [Access] changed, so an event from one host does not map the tabs of every host.
+ */
+class HomeBuilder(private val r: Resources) {
+    private class Built(val host: Host, val state: HostState?, val access: Access, val card: HostCard)
+
+    // Builds run on the main thread for the first frame and on a background thread after it.
+    @Volatile private var built = emptyMap<String, Built>()
+
+    fun build(hosts: List<Host>, states: Map<String, HostState>, access: Access): HomeState {
+        val before = built
+        val now = HashMap<String, Built>(hosts.size)
+        val cards = hosts.map { host ->
+            val state = states[host.id]
+            // RexHost publishes a new state object for each change, so an unchanged state is the same object.
+            val card = before[host.id]?.takeIf { it.state === state && it.host == host && it.access == access }?.card
+                ?: hostCard(r, host, state, access)
+            now[host.id] = Built(host, state, access, card)
+            card
         }
-        HostCard(host, link, sessions)
+        built = now
+        // With a single session on screen, its waiting tabs already stand out in its own list, or in its
+        // header while it is folded.
+        val waiting = if (cards.sumOf { it.sessions.size } < 2) emptyList()
+        else cards.flatMap { c -> c.sessions.flatMap { it.tabs } }.filter { it.waiting }.sortedByDescending { it.waitingSince ?: Long.MIN_VALUE }
+        return HomeState(cards, waiting)
     }
-    // With a single session on screen, its waiting tabs already stand out in its own list.
-    val waiting = if (cards.sumOf { it.sessions.size } < 2) emptyList()
-    else cards.flatMap { c -> c.sessions.flatMap { it.tabs } }.filter { it.waiting }.sortedByDescending { it.waitingSince ?: Long.MIN_VALUE }
-    return HomeState(cards, waiting)
 }

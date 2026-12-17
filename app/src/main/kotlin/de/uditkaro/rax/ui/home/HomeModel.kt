@@ -18,6 +18,11 @@ data class HostCard(
     val host: Host,
     val link: Link,
     val sessions: List<SessionGroup>,
+    /**
+     * Whether Home lists the host's [sessions]: while it is online, and while it connects again after it was.
+     * Before the first load, and while the host cannot be reached, it lists none.
+     */
+    val listed: Boolean,
 )
 
 sealed interface Link {
@@ -58,9 +63,28 @@ data class Access(
 )
 
 @Immutable
-data class SessionGroup(val hostId: String, val id: String, val name: String, val tabs: List<TabRow>) {
+data class SessionGroup(
+    val hostId: String,
+    val id: String,
+    val name: String,
+    val tabs: List<TabRow>,
+    val tabsStatus: TabsStatus = TabsStatus.Loaded,
+) {
     /** Names the session among the sessions of every host. */
     val key: String get() = "$hostId/$id"
+
+    /** A program in one of the session's tabs waits for the user. */
+    val waiting: Boolean get() = tabs.any { it.waiting }
+}
+
+/** Whether Rax has the tabs of a session. */
+enum class TabsStatus {
+    /** Rex has not sent them yet. */
+    Loading,
+
+    /** Rex refused to send them on this connection. */
+    Failed,
+    Loaded,
 }
 
 @Immutable

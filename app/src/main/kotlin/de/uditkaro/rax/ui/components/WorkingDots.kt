@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -33,7 +34,8 @@ fun WorkingDots(modifier: Modifier = Modifier) {
         label = "wave",
     )
     // The phase is read while drawing, so a frame of the wave draws the dots again and composes nothing.
-    Canvas(modifier.size(width = DOT * 3 + GAP * 2, height = DOT).semantics { contentDescription = label }) {
+    // Their own layer keeps that redraw to the dots, and the row and card around them are not drawn again.
+    Canvas(modifier.size(width = DOT * 3 + GAP * 2, height = DOT).semantics { contentDescription = label }.graphicsLayer()) {
         val radius = DOT.toPx() / 2
         val step = (DOT + GAP).toPx()
         for (i in 0 until 3) {

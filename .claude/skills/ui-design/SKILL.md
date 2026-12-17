@@ -49,8 +49,9 @@ out.
 - Coloured dots before a host's name mean connectivity and nothing else (`StatusDot`: filled when
   the computer is online, a ring when it is not). The one other dot is the accent dot on the
   settings button for an update.
-- A program that waits for the user is shown with the `warning` colour on its own row or tab, and
-  on the arrow of the terminal screen's tab switcher while it is in another tab.
+- A program that waits for the user is shown with the `warning` colour on its own row or tab, on
+  the tab count and arrow of its session on Home while the session is folded, and on the arrow of
+  the terminal screen's tab switcher while it is in another tab.
 - `danger` is only for actions that remove something.
 
 ## Type
@@ -106,12 +107,22 @@ the sheet slide away first, and then its action or dialog follows.
 Hosts, then their sessions, then one row per tab: the program running in it, its directory, and
 whether it waits for the user. Before each host's name, a dot shows that it is online, a small
 spinner that it is connecting, and a ring that it cannot be reached. Only a host that cannot be
-reached gets a line of text under its name, which says why, with Retry, Sign in or Allow when the
-user can act. A host lists its sessions only while it is online, because a list from before a
-drop can be out of date. While it connects, placeholder rows with the sizes of a session's name
-and two tabs stand in for them, so nothing moves when the sessions arrive. The "Needs you" section
-appears only when there are at least two sessions; with one session, the waiting tab's own row is
-enough.
+reached gets a line of text under its name, which says why in full, with Retry, Sign in or Allow
+when the user can act. While a sign-in that Home started is under way, a spinner takes the place
+of Sign in.
+
+A host that was online keeps its sessions while it connects again, as after a drop or after Rax
+was in the background, so the rows stay in place. A tap on a tab then opens it, and the terminal
+screen says that it connects. The sessions go once the host shows why it cannot be reached,
+because a list from before then can be far out of date. Before a host's sessions first arrive,
+placeholders built from the rows of a session's name and two of its tabs stand in for them, at the
+heights those rows have at the user's font size, so nothing moves when the sessions arrive. A
+session whose tabs Rex has not sent yet shows two placeholder tabs the same way, and one whose
+tabs Rex refused to send says so.
+
+The "Needs you" section appears only when there are at least two sessions; with one session, the
+waiting tab's own row is enough, and while that session is folded, its tab count and arrow are in
+the warning colour.
 
 A tab whose program reports that it is at work shows `WorkingDots` in the place of its chevron:
 three dots that light up one after another, as in Rex's tab list. The dots say that it works, so
@@ -121,7 +132,9 @@ its work. A program that waits shows no dots, because the warning colour already
 A tap on a session's name folds its tabs away or unfolds them. The tabs shrink and grow from the
 name, the arrow turns, and the rows below follow the edge, all in the same 200 ms (`foldSpec`), so
 the motion starts and ends in one piece. While a session folds, those rows have their own move
-animation off (`Folds` in `HomeScreen.kt`), because it would trail behind the edge.
+animation off (`Folds` in `HomeScreen.kt`), because it would trail behind the edge. At other
+times every item of the list, host names and "Needs you" included, moves to a new place in that
+200 ms, so a host's name moves in step with its sessions.
 A long press on the name opens the session's menu: New tab, Rename session, Copy session link,
 Move session up and down, and End session. Moving changes the order on the computer, which is the
 same for every device.

@@ -9,13 +9,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.CacheDrawScope
+import androidx.compose.ui.draw.DrawResult
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
@@ -52,7 +53,7 @@ fun ProgramGlyph(
     // How far each tile's top is above the front tile's.
     val rises = heights.runningFold(0.dp) { rise, tileHeight -> rise + tileHeight * STACK_PEEK }
     val stackRise = rises[tiles.lastIndex]
-    Box(modifier.size(width = height * TILE_ASPECT, height = height).requiredHeight(height + stackRise)) {
+    Box(modifier.glyphSize(height).requiredHeight(height + stackRise)) {
         for (i in tiles.indices.reversed()) {
             Tile(tiles[i], heights[i], Modifier.align(Alignment.TopCenter).offset(y = stackRise - rises[i]))
         }
@@ -70,6 +71,9 @@ private const val STACK_PEEK = 1f / 6f
 
 private const val TILE_ASPECT = 1.3f
 
+/** The room a [ProgramGlyph] of [height] takes in a row. */
+fun Modifier.glyphSize(height: Dp): Modifier = size(width = height * TILE_ASPECT, height = height)
+
 /** One program's logo on its coloured tile. */
 @Composable
 private fun Tile(tile: PaneTile, height: Dp, modifier: Modifier = Modifier) {
@@ -79,7 +83,7 @@ private fun Tile(tile: PaneTile, height: Dp, modifier: Modifier = Modifier) {
         else -> plainColors
     }
     Box(
-        modifier.size(width = height * TILE_ASPECT, height = height).drawBehind { drawTile(colors.tile) },
+        modifier.glyphSize(height).drawWithCache { drawTile(colors.tile) },
         contentAlignment = Alignment.Center,
     ) {
         when {
@@ -101,39 +105,37 @@ private fun Tile(tile: PaneTile, height: Dp, modifier: Modifier = Modifier) {
 
 /**
  * The tile in [color] the way Rex draws it: a faint dark line around it, a soft light from the top
- * centre, and a thin light rim inside the edge that is brightest at the top.
+ * centre, and a thin light rim inside the edge that is brightest at the top. The brushes are made
+ * once per size, and a redraw only draws them.
  */
-private fun DrawScope.drawTile(color: Color) {
+private fun CacheDrawScope.drawTile(color: Color): DrawResult {
     val ring = size.height * 0.016f
     val rim = size.height * 0.03f
     val radius = size.height * 0.27f
     val tileOffset = Offset(ring, ring)
     val tileSize = Size(size.width - 2 * ring, size.height - 2 * ring)
     val tileRadius = CornerRadius(radius - ring)
+    val light = Brush.radialGradient(
+        listOf(Color.White.copy(alpha = 0.22f), Color.Transparent),
+        center = Offset(size.width / 2, 0f),
+        radius = size.height * 0.8f,
+    )
+    val rimBrush = Brush.verticalGradient(
+        0f to Color.White.copy(alpha = 0.3f),
+        0.5f to Color.White.copy(alpha = 0.1f),
+        1f to Color.White.copy(alpha = 0.16f),
+        startY = ring,
+        endY = size.height - ring,
+    )
+    val rimOffset = tileOffset + Offset(rim / 2, rim / 2)
+    val rimSize = Size(tileSize.width - rim, tileSize.height - rim)
+    val rimRadius = CornerRadius(radius - ring - rim / 2)
+    val rimStroke = Stroke(rim)
 
-    drawRoundRect(Color.Black.copy(alpha = 0.28f), cornerRadius = CornerRadius(radius))
-    drawRoundRect(color, tileOffset, tileSize, tileRadius)
-    drawRoundRect(
-        Brush.radialGradient(
-            listOf(Color.White.copy(alpha = 0.22f), Color.Transparent),
-            center = Offset(size.width / 2, 0f),
-            radius = size.height * 0.8f,
-        ),
-        tileOffset,
-        tileSize,
-        tileRadius,
-    )
-    drawRoundRect(
-        Brush.verticalGradient(
-            0f to Color.White.copy(alpha = 0.3f),
-            0.5f to Color.White.copy(alpha = 0.1f),
-            1f to Color.White.copy(alpha = 0.16f),
-            startY = ring,
-            endY = size.height - ring,
-        ),
-        tileOffset + Offset(rim / 2, rim / 2),
-        Size(tileSize.width - rim, tileSize.height - rim),
-        CornerRadius(radius - ring - rim / 2),
-        style = Stroke(rim),
-    )
+    return onDrawBehind {
+        drawRoundRect(Color.Black.copy(alpha = 0.28f), cornerRadius = CornerRadius(radius))
+        drawRoundRect(color, tileOffset, tileSize, tileRadius)
+        drawRoundRect(light, tileOffset, tileSize, tileRadius)
+        drawRoundRect(rimBrush, rimOffset, rimSize, rimRadius, style = rimStroke)
+    }
 }

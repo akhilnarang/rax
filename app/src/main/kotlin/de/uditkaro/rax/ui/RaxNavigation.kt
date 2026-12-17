@@ -11,6 +11,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -79,16 +80,29 @@ fun RaxNavigation(graph: AppGraph, system: SystemActions, pendingOpen: Screen.Te
     val workspace = remember { Workspace() }
     val listDetail = remember(graph, workspace) { ListDetailStrategy(graph, workspace) }
 
-    if (pendingOpen != null) {
-        val top = backStack.lastOrNull() as? Screen.Terminal
-        if (top != null && top.hostId == pendingOpen.hostId && top.sessionId == pendingOpen.sessionId) {
-            // The open screen switches to the pane, and keeps what it shows meanwhile.
-            paneRequest = pendingOpen
-        } else {
-            // Show the pane on top of Home, replacing whatever was open.
-            while (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
-            backStack.add(pendingOpen)
+    /**
+     * Switches the screen of [screen]'s session to the pane, if the back stack has one, so it keeps what it shows
+     * meanwhile and the session gets no second screen. One that another screen covers comes back on top. Returns
+     * false when the back stack has none.
+     */
+    fun switchOpenSession(screen: Screen.Terminal): Boolean {
+        val open = backStack.lastOrNull { it is Screen.Terminal && it.hostId == screen.hostId && it.sessionId == screen.sessionId }
+            ?: return false
+        if (backStack.last() != open) {
+            backStack.remove(open)
+            backStack.add(open)
         }
+        paneRequest = screen
+        return true
+    }
+
+    if (pendingOpen != null) {
+        // On a wide screen, the list over the tab and the tab's actions close, so the pane shows.
+        workspace.listOver = false
+        workspace.actions = false
+        // A pane of a session without a screen opens on top of the open screen, so Back returns to that screen as it
+        // was, a host editor with what was typed in it included.
+        if (!switchOpenSession(pendingOpen)) backStack.add(pendingOpen)
         onPendingOpened()
     }
 
@@ -129,8 +143,12 @@ fun RaxNavigation(graph: AppGraph, system: SystemActions, pendingOpen: Screen.Te
                             beside && top is Screen.Terminal && screen is Screen.Terminal -> {
                                 workspace.listOver = false
                                 // The open screen switches to a tab of its own session, and keeps its connection.
-                                if (top.hostId == screen.hostId && top.sessionId == screen.sessionId) paneRequest = screen
-                                else backStack[backStack.lastIndex] = screen
+                                if (top.hostId == screen.hostId && top.sessionId == screen.sessionId) {
+                                    paneRequest = screen
+                                } else {
+                                    backStack.removeAt(backStack.lastIndex)
+                                    if (!switchOpenSession(screen)) backStack.add(screen)
+                                }
                             }
                             beside && top is Screen.Terminal -> backStack.add(screen)
                         }
@@ -200,24 +218,30 @@ fun RaxNavigation(graph: AppGraph, system: SystemActions, pendingOpen: Screen.Te
     )
 }
 
-/** What the list next to an open tab shows of that tab. */
+/**
+ * What the list next to an open tab shows of that tab. It reads only the tab of the target, so a tap on another pane
+ * of the tab leaves the list as it is.
+ */
 @Composable
 private fun sideList(graph: AppGraph, workspace: Workspace): SideList {
     val vm = workspace.terminal
-    val target = key(vm) { vm?.target?.collectAsStateWithLifecycle()?.value }
+    val target = key(vm) { vm?.target?.collectAsStateWithLifecycle() }
+    val tabId by remember(target) { derivedStateOf { target?.value?.windowId } }
     val working = key(vm) { vm?.working?.collectAsStateWithLifecycle()?.value } == true
     val beside = fitsListBeside()
-    return SideList(
-        hostId = vm?.hostId,
-        sessionId = vm?.sessionId,
-        tabId = target?.windowId,
-        working = working,
-        onActions = {
-            workspace.listOver = false
-            workspace.actions = true
-        },
-        onHide = { if (beside) graph.updateSettings { setListHidden(true) } else workspace.listOver = false },
-    )
+    return remember(graph, workspace, vm, tabId, working, beside) {
+        SideList(
+            hostId = vm?.hostId,
+            sessionId = vm?.sessionId,
+            tabId = tabId,
+            working = working,
+            onActions = {
+                workspace.listOver = false
+                workspace.actions = true
+            },
+            onHide = { if (beside) graph.updateSettings { setListHidden(true) } else workspace.listOver = false },
+        )
+    }
 }
 
 private fun MutableList<NavKey>.openFrom(from: NavKey, screen: Screen) {

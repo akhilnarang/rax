@@ -84,13 +84,14 @@ internal fun fitsListBeside(): Boolean {
 internal val LocalListBesideTab = compositionLocalOf { false }
 
 /**
- * Shows the screen under an open tab as a list next to the tab. It applies to a screen marked [list] with a screen
- * marked [detail] on top of it.
+ * Shows a screen marked [list] as a list next to an open tab. It applies to a screen marked [detail] on top, with the
+ * nearest screen marked [list] under it. Screens between the two, such as a host editor under a tab that a
+ * notification opened, show again after the tab.
  */
 internal class ListDetailStrategy(private val graph: AppGraph, private val workspace: Workspace) : SceneStrategy<NavKey> {
     override fun SceneStrategyScope<NavKey>.calculateScene(entries: List<NavEntry<NavKey>>): Scene<NavKey>? {
         val detail = entries.lastOrNull()?.takeIf { DETAIL in it.metadata } ?: return null
-        val list = entries.getOrNull(entries.lastIndex - 1)?.takeIf { LIST in it.metadata } ?: return null
+        val list = entries.dropLast(1).lastOrNull { LIST in it.metadata } ?: return null
         return ListDetailScene(graph, workspace, list, detail, entries.dropLast(1))
     }
 

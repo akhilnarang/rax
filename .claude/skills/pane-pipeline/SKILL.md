@@ -165,8 +165,10 @@ the same rule.
 Split and New tab run through `openPane`, one at a time. A spinner takes the place of the actions
 menu until Rex answers, and the screen then shows the new pane.
 
-A notification for a pane of the session that is open already switches that screen to the pane,
-so it keeps its emulator. Any other notification opens the pane on top of Home.
+A notification for a pane of a session that has a screen already switches that screen to the
+pane, so it keeps its emulator, and brings it back on top if another screen covers it. Any other
+notification opens the pane on top of the screen that is open, so Back returns to that screen as
+it was. On a wide screen, Home's list shows next to it.
 
 ## A wide screen
 

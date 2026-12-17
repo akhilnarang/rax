@@ -7,6 +7,7 @@ import android.util.DisplayMetrics
 import de.uditkaro.rax.R
 import de.uditkaro.rax.data.Host
 import de.uditkaro.rax.data.SshSignIn
+import de.uditkaro.rax.rex.Attach
 import de.uditkaro.rax.rex.BlockFacts
 import de.uditkaro.rax.rex.BlockView
 import de.uditkaro.rax.rex.HostState
@@ -25,7 +26,9 @@ import de.uditkaro.rax.rex.WindowView
 import de.uditkaro.rax.tailnet.TailnetStatus
 import de.uditkaro.rax.ui.components.PaneTile
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Test
 
 class HomeMappingTest {
@@ -76,7 +79,7 @@ class HomeMappingTest {
                 sessions = listOf(session("b1"), session("b2")),
             ),
         )
-        assertEquals(emptyList<TabRow>(), buildHome(r, listOf(a, b), states, access).waiting)
+        assertEquals(emptyList<TabRow>(), home(listOf(a, b), states, access).waiting)
     }
 
     @Test
@@ -89,7 +92,7 @@ class HomeMappingTest {
             sessions = listOf(session("s1", "p1" to old), session("s2", "p2" to new), session("s3", "p3" to undated)),
             blocks = mapOf("p1" to old, "p2" to new, "p3" to undated),
         )
-        val waiting = buildHome(r, listOf(host), mapOf("a" to state), access).waiting
+        val waiting = home(listOf(host), mapOf("a" to state), access).waiting
         assertEquals(listOf("p2", "p1", "p3"), waiting.map { it.paneId })
     }
 
@@ -227,9 +230,10 @@ class HomeMappingTest {
         assertEquals(Link.Offline("#${R.string.problem_ssh_key}"), link(SshSignIn.OwnKey, refused))
         assertEquals(Link.Offline("#${R.string.problem_ssh_password}"), link(SshSignIn.Password, refused))
         val noSecret = Problem.Ssh(SshFailure.Reason.NoSecret, "no saved password that Rax can read")
-        assertEquals(Link.Offline("#${R.string.problem_ssh_no_password}"), link(SshSignIn.Password, noSecret))
-        assertEquals(Link.Offline("#${R.string.problem_ssh_no_key}"), link(SshSignIn.OwnKey, noSecret))
-        assertEquals(Link.Offline("#${R.string.problem_ssh_no_key}"), link(SshSignIn.PhoneKey, noSecret))
+        // Trying again changes nothing until the user enters a key or password, so there is no Retry.
+        assertEquals(Link.Offline("#${R.string.problem_ssh_no_password}", retryable = false), link(SshSignIn.Password, noSecret))
+        assertEquals(Link.Offline("#${R.string.problem_ssh_no_key}", retryable = false), link(SshSignIn.OwnKey, noSecret))
+        assertEquals(Link.Offline("#${R.string.problem_ssh_no_key}", retryable = false), link(SshSignIn.PhoneKey, noSecret))
         assertEquals(Link.Offline("#${R.string.problem_ssh_no_rex}"), link(SshSignIn.PhoneKey, Problem.Ssh(SshFailure.Reason.NoRex, "")))
         val changed = Problem.Ssh(SshFailure.Reason.HostKeyChanged, "", hostKey = "ssh-ed25519 AAAA")
         assertEquals(Link.Blocked(Need.HostKey), link(SshSignIn.PhoneKey, changed))
@@ -257,7 +261,7 @@ class HomeMappingTest {
             HostState(link = RexClient.State.Down(Problem.Ssh(SshFailure.Reason.NoSecret, "", jump = true), null, attempt = 0, failingMs = 0)),
             access,
         )
-        assertEquals(Link.Offline("#${R.string.problem_ssh_no_password}"), onPassword)
+        assertEquals(Link.Offline("#${R.string.problem_ssh_no_password}", retryable = false), onPassword)
     }
 
     @Test
@@ -280,20 +284,122 @@ class HomeMappingTest {
         assertEquals(Link.Connecting, linkWith(RexClient.State.Connecting(attempt = 0, lastProblem = Problem.Tls("x"), failingMs = 60_000)))
     }
 
+    private fun home(hosts: List<Host>, states: Map<String, HostState>, access: Access = this.access) =
+        HomeBuilder(r).build(hosts, states, access)
+
+    private fun cardOf(state: HostState, access: Access = this.access) = home(listOf(lan), mapOf("a" to state), access).hosts.single()
+
     @Test
-    fun aHostListsItsSessionsOnlyWhileOnline() {
+    fun anOnlineHostListsItsSessions() {
+        val card = cardOf(online.copy(sessions = listOf(session("s1"), session("s2"))))
+        assertEquals(Link.Online(viaTailnet = false), card.link)
+        assertEquals(true, card.listed)
+        assertEquals(listOf("s1", "s2"), card.sessions.map { it.id })
+    }
+
+    @Test
+    fun aHostThatWasOnlineKeepsItsSessionsWhileItConnectsAgain() {
+        val gone = Problem.Closed(1006, "gone")
+        val links = listOf(
+            // A drop, and the attempts in the first seconds after it.
+            RexClient.State.Down(gone, 500, attempt = 0),
+            RexClient.State.Connecting(attempt = 1, lastProblem = gone, failingMs = 1_500),
+            RexClient.State.Down(Problem.Unreachable("timeout"), 1000, attempt = 2, failingMs = 2_500),
+            // The suspend after 30 s in the background.
+            RexClient.State.Stopped,
+        )
+        for (link in links) {
+            val card = cardOf(HostState(link = link, loaded = true, sessions = listOf(session("s1"), session("s2"))))
+            assertEquals("$link", Link.Connecting, card.link)
+            assertEquals("$link", true, card.listed)
+            assertEquals("$link", listOf("s1", "s2"), card.sessions.map { it.id })
+        }
+        // Connected again, before the session list of the new connection has arrived.
+        val reconnected = cardOf(online.copy(ready = false, sessions = listOf(session("s1"))))
+        assertEquals(Link.Connecting, reconnected.link)
+        assertEquals(listOf("s1"), reconnected.sessions.map { it.id })
+    }
+
+    @Test
+    fun placeholdersStandInForTheSessionsOnlyBeforeTheFirstLoad() {
+        for (state in listOf(HostState(), online.copy(loaded = false, sessions = listOf(session("s1"))))) {
+            val card = cardOf(state)
+            assertEquals(Link.Connecting, card.link)
+            assertEquals(false, card.listed)
+            assertEquals(emptyList<SessionGroup>(), card.sessions)
+        }
+        assertEquals(false, home(listOf(lan), emptyMap()).hosts.single().listed)
+    }
+
+    @Test
+    fun aHostThatShowsAProblemListsNoSessions() {
         val sessions = listOf(session("s1"))
-        val again = HostState(link = RexClient.State.Down(Problem.Closed(1006, "gone"), 500, attempt = 0), sessions = sessions, loaded = true)
-        val reconnecting = buildHome(r, listOf(lan), mapOf("a" to again), access).hosts.single()
-        assertEquals(Link.Connecting, reconnecting.link)
-        assertEquals(emptyList<SessionGroup>(), reconnecting.sessions)
-        val first = buildHome(r, listOf(lan), mapOf("a" to online.copy(sessions = sessions, loaded = false)), access).hosts.single()
-        assertEquals(Link.Connecting, first.link)
-        assertEquals(emptyList<SessionGroup>(), first.sessions)
-        val down = HostState(link = RexClient.State.Down(Problem.Unreachable("x"), 1000, attempt = 3, failingMs = 5_000), sessions = sessions, loaded = true)
-        assertEquals(emptyList<SessionGroup>(), buildHome(r, listOf(lan), mapOf("a" to down), access).hosts.single().sessions)
-        val back = buildHome(r, listOf(lan), mapOf("a" to online.copy(sessions = sessions)), access).hosts.single()
-        assertEquals(listOf("s1"), back.sessions.map { it.id })
+        fun listedWith(link: RexClient.State, access: Access = this.access): HostCard =
+            cardOf(HostState(link = link, loaded = true, sessions = sessions), access)
+        val unreachable = listedWith(RexClient.State.Down(Problem.Unreachable("x"), 1000, attempt = 3, failingMs = 5_000))
+        val tls = listedWith(RexClient.State.Down(Problem.Tls("bad certificate"), 500, attempt = 0))
+        val phoneOffline = listedWith(
+            RexClient.State.Down(Problem.Unreachable("x"), 1000, attempt = 3, failingMs = 5_000),
+            access.copy(online = false),
+        )
+        val blocked = listedWith(RexClient.State.Stopped, Access(TailnetStatus.Stopped, localNetwork = false))
+        assertEquals(Link.Blocked(Need.LocalNetwork), blocked.link)
+        for (card in listOf(unreachable, tls, phoneOffline, blocked)) {
+            assertEquals("${card.link}", false, card.listed)
+            assertEquals("${card.link}", emptyList<SessionGroup>(), card.sessions)
+        }
+    }
+
+    @Test
+    fun aSessionSaysWhetherOneOfItsTabsWaits() {
+        val idle = BlockFacts("s1", statusRead = true)
+        val waits = waitingFacts("s1", since = null)
+        val home = home(listOf(lan), mapOf("a" to online.copy(sessions = listOf(session("s1", "p1" to idle, "p2" to waits)), blocks = mapOf("p1" to idle, "p2" to waits))))
+        assertEquals(true, home.hosts.single().sessions.single().waiting)
+        // A single session gets no "Needs you": its header marks the wait while it is folded.
+        assertEquals(emptyList<TabRow>(), home.waiting)
+        val calm = cardOf(online.copy(sessions = listOf(session("s1", "p1" to idle)), blocks = mapOf("p1" to idle)))
+        assertEquals(false, calm.sessions.single().waiting)
+    }
+
+    @Test
+    fun aSessionWithoutItsTabsYetIsLoadingAndOneRexRefusedHasFailed() {
+        fun group(session: SessionState) = cardOf(online.copy(sessions = listOf(session))).sessions.single()
+        val info = SessionInfo("s1", label = "s1")
+        val loading = group(SessionState(info))
+        assertEquals(TabsStatus.Loading, loading.tabsStatus)
+        assertEquals(emptyList<TabRow>(), loading.tabs)
+        assertEquals(TabsStatus.Failed, group(SessionState(info, attach = Attach.Failed)).tabsStatus)
+        assertEquals(TabsStatus.Loaded, group(session("s1", "p1" to BlockFacts("s1"))).tabsStatus)
+        // Tabs that Rax already has stay, also when the attach of a new connection failed.
+        val kept = group(session("s1", "p1" to BlockFacts("s1")).copy(attach = Attach.Failed))
+        assertEquals(TabsStatus.Loaded, kept.tabsStatus)
+        assertEquals(listOf("w-p1"), kept.tabs.map { it.tabId })
+    }
+
+    @Test
+    fun aChangeOfOneHostBuildsOnlyThatHostsCardAgain() {
+        val b = Host(id = "b", name = "B", address = "192.168.1.21")
+        val waits = waitingFacts("a1", since = null)
+        val stateA = online.copy(sessions = listOf(session("a1", "p1" to waits)), blocks = mapOf("p1" to waits))
+        val stateB = online
+        val builder = HomeBuilder(r)
+        val first = builder.build(listOf(lan, b), mapOf("a" to stateA, "b" to stateB), access)
+        assertEquals(emptyList<TabRow>(), first.waiting)
+
+        val second = builder.build(listOf(lan, b), mapOf("a" to stateA, "b" to stateB.copy(sessions = listOf(session("b1")))), access)
+        assertSame(first.hosts[0], second.hosts[0])
+        assertNotSame(first.hosts[1], second.hosts[1])
+        assertEquals(listOf("b1"), second.hosts[1].sessions.map { it.id })
+        // "Needs you" counts the sessions of every card, built again or not.
+        assertEquals(listOf("p1"), second.waiting.map { it.paneId })
+
+        // A host that the user changed, or a change of what the phone allows, builds the card again.
+        val renamed = builder.build(listOf(lan.copy(name = "A2"), b), mapOf("a" to stateA, "b" to stateB), access)
+        assertEquals("A2", renamed.hosts[0].host.name)
+        val offline = builder.build(listOf(lan.copy(name = "A2"), b), mapOf("a" to stateA, "b" to stateB), access.copy(online = false))
+        assertNotSame(renamed.hosts[0], offline.hosts[0])
+        assertNotSame(renamed.hosts[1], offline.hosts[1])
     }
 
     private fun process(name: String, argv0: String = name, script: String? = null, path: String? = null) =

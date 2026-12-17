@@ -20,6 +20,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import de.uditkaro.rax.AppGraph
 import de.uditkaro.rax.R
 import de.uditkaro.rax.data.Host
@@ -168,7 +169,7 @@ private fun StackedRow(title: String, detail: String, mono: FontFamily, onClick:
 fun SshKeyImportScreen(graph: AppGraph, onClose: () -> Unit) {
     val settings by graph.settings.collectAsStateWithLifecycle()
     val mono = rememberTerminalFontFamily(graph, settings?.fontId ?: return)
-    val entry = remember { SecretEntry() }
+    val entry = viewModel { HeldSecrets() }.computer
     entry.CheckKey()
     val problem = entry.problem(SshSignIn.OwnKey, hasPrivateKey = false, hasPassword = false)
     val scope = rememberCoroutineScope()

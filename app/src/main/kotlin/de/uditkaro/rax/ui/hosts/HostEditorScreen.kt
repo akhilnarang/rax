@@ -44,6 +44,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
 import de.uditkaro.rax.R
 import de.uditkaro.rax.data.Host
 import de.uditkaro.rax.data.SshSignIn
@@ -111,8 +113,9 @@ fun HostEditorScreen(
     // Null signs in to the jump host the same way as to the computer.
     var jumpSignIn by rememberSaveable { mutableStateOf(host?.sshJumpSignIn) }
     // Secrets stay out of the saved state, which Android can write to disk.
-    val secrets = remember { SecretEntry() }
-    val jumpSecrets = remember { SecretEntry() }
+    val held = viewModel { HeldSecrets() }
+    val secrets = held.computer
+    val jumpSecrets = held.jump
     var checkSecrets by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -633,6 +636,15 @@ private val PortInput = InputTransformation {
 private val TrimInput = InputTransformation {
     val trimmed = asCharSequence().trim()
     if (trimmed.length != length) replace(0, length, trimmed)
+}
+
+/**
+ * The secrets a screen holds for as long as it is in the back stack, so a screen opened on top of it, such as a
+ * pane from a notification, leaves them in place. A ViewModel keeps them out of the saved state.
+ */
+internal class HeldSecrets : ViewModel() {
+    val computer = SecretEntry()
+    val jump = SecretEntry()
 }
 
 /** A private key, its passphrase and a password as the user types them, and whether the key opens. */

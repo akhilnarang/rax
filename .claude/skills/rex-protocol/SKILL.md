@@ -103,7 +103,8 @@ connected Rex cannot do.
   `retryNow()` shows as connecting, so Retry changes the screen at once.
 - `HostState.loaded` turns true once the sessions' views and their panes' first facts are in, or
   after 2 s. Home waits for it, so rows do not change one by one. It stays true across
-  reconnects, so Home keeps the sessions while a host connects again after a short drop.
+  reconnects, so Home keeps a host's sessions while it connects again, until Home shows why the
+  host cannot be reached (see `ui-design`).
 - A reconnect that sends the reconnect token resumes the same client ID if the server still holds
   it. The server keeps a dropped client for 60 s, and a resumed client gets its panes back.
 - `stop()` closes with 1000, which ends the client on the server at once. `suspendConnection()`
