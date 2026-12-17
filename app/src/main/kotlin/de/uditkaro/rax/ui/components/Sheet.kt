@@ -3,7 +3,12 @@ package de.uditkaro.rax.ui.components
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
@@ -69,9 +74,13 @@ fun RaxSheet(
     }
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
+        // The sheet stays below the status bar, so its height is the same wherever it is. A sheet
+        // whose height changes while a drag on its content moves it snaps back to its resting place.
+        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
         sheetState = sheetState,
         containerColor = Rax.colors.sheet,
         scrimColor = Color.Transparent,
+        contentWindowInsets = { BottomSheetDefaults.standardWindowInsets },
         content = content,
     )
 }

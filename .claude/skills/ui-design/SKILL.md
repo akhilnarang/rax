@@ -91,8 +91,10 @@ light rim inside the edge and a faint dark line around it (`drawTile` in `Progra
 
 A bottom sheet is a `RaxSheet`. It keeps the screen behind it dimmed while the user drags it, and
 the dim fades only when the sheet leaves. Material's own sheet drops its dim as soon as a drag
-passes the point where letting go would close it. A tapped row lets the sheet slide away first,
-and then its action or dialog follows.
+passes the point where letting go would close it. A sheet stays below the status bar. Material's
+own sheet goes under it and pads its content by the part of the status bar it covers, so a tall
+sheet changes height while it moves, and a drag on its rows makes it jump back. A tapped row lets
+the sheet slide away first, and then its action or dialog follows.
 
 ## Home
 
