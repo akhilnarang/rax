@@ -6,17 +6,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -26,7 +24,6 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import de.uditkaro.rax.R
 import de.uditkaro.rax.theme.Rax
@@ -36,11 +33,12 @@ import de.uditkaro.rax.theme.RaxType
 @Composable
 fun RenameDialog(title: String, current: String, onRename: (String) -> Unit, onDismiss: () -> Unit) {
     val c = Rax.colors
-    var value by remember { mutableStateOf(TextFieldValue(current, TextRange(0, current.length))) }
+    val name = remember { TextFieldState(current, TextRange(0, current.length)) }
     val focus = remember { FocusRequester() }
     val done = {
+        val typed = name.text.toString().trim()
         onDismiss()
-        if (value.text.trim() != current) onRename(value.text.trim())
+        if (typed != current) onRename(typed)
     }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -50,16 +48,15 @@ fun RenameDialog(title: String, current: String, onRename: (String) -> Unit, onD
             val windowFocused = LocalWindowInfo.current.isWindowFocused
             LaunchedEffect(windowFocused) { if (windowFocused) focus.requestFocus() }
             BasicTextField(
-                value = value,
-                onValueChange = { value = it },
+                state = name,
                 modifier = Modifier.fillMaxWidth().focusRequester(focus),
                 textStyle = RaxType.body.copy(color = c.text),
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 cursorBrush = SolidColor(c.accent),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { done() }),
+                onKeyboardAction = { done() },
                 // The box around the text is part of the field, so a tap anywhere in it focuses it.
-                decorationBox = { inner ->
+                decorator = { inner ->
                     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.card).padding(horizontal = 14.dp, vertical = 12.dp)) {
                         inner()
                     }

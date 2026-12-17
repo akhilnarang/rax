@@ -8,8 +8,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.OutputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -29,13 +36,13 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.password
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import de.uditkaro.rax.R
 import de.uditkaro.rax.data.Host
@@ -90,9 +97,11 @@ fun HostEditorScreen(
     val startAddress = host?.address?.takeIf { savedTarget == null }.orEmpty()
     val startTailnet = host?.tailnet ?: false
     val startSignIn = host?.sshSignIn ?: SshSignIn.PhoneKey
-    var name by rememberSaveable { mutableStateOf(startName) }
+    val nameField = rememberTextFieldState(startName)
+    fun name() = nameField.text.toString()
     var useSsh by rememberSaveable { mutableStateOf(savedTarget != null) }
-    var address by rememberSaveable { mutableStateOf(startAddress) }
+    val addressField = rememberTextFieldState(startAddress)
+    fun address() = addressField.text.toString()
     val computer = rememberSaveable(saver = SshFields.Saver) { SshFields(savedTarget) }
     var useJump by rememberSaveable { mutableStateOf(savedJump != null) }
     val jumpHost = rememberSaveable(saver = SshFields.Saver) { SshFields(savedJump) }
@@ -111,7 +120,7 @@ fun HostEditorScreen(
     // The address as it was when the user last left its field or asked to save. The line under the
     // field is about this address, so it shows once the user leaves the field, and it does not
     // change or move the rows below while they type.
-    var leftAddress by rememberSaveable { mutableStateOf(address) }
+    var leftAddress by rememberSaveable { mutableStateOf(startAddress) }
     val newId = rememberSaveable { UUID.randomUUID().toString() }
     val scope = rememberCoroutineScope()
     // The screen still takes taps while it slides away, and a second save or close must not run.
@@ -122,28 +131,36 @@ fun HostEditorScreen(
         action()
     }
 
-    /** Moves an `ssh://` address typed as a Rex address into the SSH fields. */
+    /**
+     * Fills the SSH fields from an `ssh://` address typed as a Rex address, and returns whether [text] was
+     * one. The caller empties the address field.
+     */
     fun takeSshAddress(text: String): Boolean {
         if (!RexEndpoint.isSsh(text)) return false
         val target = RexEndpoint.parseSshTarget(text) ?: return false
         computer.fill(target)
-        address = ""
         leftAddress = ""
         useSsh = true
         return true
+    }
+    val addressInput = remember {
+        InputTransformation {
+            // A pasted ssh:// address fills the SSH fields.
+            if (length - originalText.length > 1 && takeSshAddress(asCharSequence().toString().trim())) replace(0, length, "")
+        }
     }
 
     // The computer Rax dials first: a MagicDNS name or a tailnet IP means the user wants Tailscale,
     // until they say otherwise.
     val firstHop = when {
-        !useSsh -> address
+        !useSsh -> address()
         useJump -> jumpHost.host
         else -> computer.host
     }
     LaunchedEffect(firstHop) {
         if (!tailnetTouched) tailnet = looksLikeTailnet(firstHop)
     }
-    val check = describe(address.trim(), tailnet)
+    val check = describe(address().trim(), tailnet)
     val computerProblem = if (useSsh) computer.problem(tailnet) else null
     val jumpProblem = if (useSsh && useJump) jumpHost.problem(tailnet) else null
     secrets.CheckKey()
@@ -153,12 +170,13 @@ fun HostEditorScreen(
     val canSave = if (useSsh) {
         computerProblem == null && jumpProblem == null && secretProblem == null && jumpSecretProblem == null
     } else {
-        address.isNotBlank() && check is HostCheck.Ok
+        address().isNotBlank() && check is HostCheck.Ok
     }
     val save: () -> Unit = save@{
         checkSecrets = true
         // An ssh:// address typed as a Rex address gets its fields and sign-in choices first.
-        if (!useSsh && takeSshAddress(address.trim())) {
+        if (!useSsh && takeSshAddress(address().trim())) {
+            addressField.clearText()
             computer.leaveAll()
             return@save
         }
@@ -168,7 +186,7 @@ fun HostEditorScreen(
             computer.leaveAll()
             if (useJump) jumpHost.leaveAll()
         } else {
-            leftAddress = address
+            leftAddress = address()
         }
         if (split || !canSave) return@save
         scope.launch {
@@ -179,7 +197,7 @@ fun HostEditorScreen(
                 val target = computer.target()
                 Host(
                     id = if (isNew || host == null) newId else host.id,
-                    name = name.trim().ifEmpty { defaultName(target.host) },
+                    name = name().trim().ifEmpty { defaultName(target.host) },
                     address = target.uri,
                     tailnet = tailnet,
                     sshSignIn = signIn,
@@ -187,10 +205,10 @@ fun HostEditorScreen(
                     sshJumpSignIn = if (useJump) jumpSignIn else null,
                 )
             } else {
-                val trimmed = address.trim()
+                val trimmed = address().trim()
                 Host(
                     id = if (isNew || host == null) newId else host.id,
-                    name = name.trim().ifEmpty { defaultName(trimmed) },
+                    name = name().trim().ifEmpty { defaultName(trimmed) },
                     address = trimmed,
                     tailnet = tailnet,
                     sshSignIn = signIn,
@@ -200,9 +218,9 @@ fun HostEditorScreen(
         }
     }
     // Whether anything differs from what the editor opened with, so closing would lose it.
-    val changed = name != startName ||
+    val changed = name() != startName ||
         useSsh != (savedTarget != null) ||
-        address != startAddress ||
+        address() != startAddress ||
         !computer.holds(savedTarget) ||
         useJump != (savedJump != null) ||
         !jumpHost.holds(savedJump) ||
@@ -229,7 +247,7 @@ fun HostEditorScreen(
         backLabel = stringResource(R.string.close),
         actions = {
             // Save with a wrong address shows what is wrong with it.
-            val started = if (useSsh) computer.host.isNotBlank() else address.isNotBlank()
+            val started = if (useSsh) computer.host.isNotBlank() else address().isNotBlank()
             IconAction(R.drawable.ic_check, stringResource(R.string.save), save, tint = Rax.colors.link, enabled = started)
         },
     ) {
@@ -254,9 +272,8 @@ fun HostEditorScreen(
                     row {
                         Field(
                             label = stringResource(R.string.host_name),
-                            value = name,
-                            onValue = { name = it },
-                            placeholder = defaultName(if (useSsh) computer.host.trim() else address.trim())
+                            state = nameField,
+                            placeholder = defaultName(if (useSsh) computer.host.trim() else address().trim())
                                 .ifEmpty { stringResource(R.string.host_name_placeholder) },
                             style = RaxType.body,
                             keyboard = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
@@ -268,11 +285,7 @@ fun HostEditorScreen(
                         row {
                             Field(
                                 label = stringResource(R.string.host_address),
-                                value = address,
-                                onValue = { typed ->
-                                    // A pasted ssh:// address fills the SSH fields.
-                                    if (typed.length - address.length <= 1 || !takeSshAddress(typed.trim())) address = typed
-                                },
+                                state = addressField,
                                 placeholder = stringResource(R.string.host_address_placeholder),
                                 style = RaxType.body.copy(fontFamily = mono),
                                 keyboard = KeyboardOptions(
@@ -280,8 +293,9 @@ fun HostEditorScreen(
                                     autoCorrectEnabled = false,
                                     imeAction = ImeAction.Done,
                                 ),
+                                input = addressInput,
                                 onDone = save,
-                                onLeave = { if (!takeSshAddress(address.trim())) leftAddress = address },
+                                onLeave = { if (takeSshAddress(address().trim())) addressField.clearText() else leftAddress = address() },
                                 modifier = Modifier.focusRequester(focus),
                             )
                         }
@@ -393,13 +407,14 @@ fun HostEditorScreen(
             accept = { text ->
                 val scanned = pairingAddress(text) ?: return@QrScanner false
                 if (takeSshAddress(scanned)) {
+                    addressField.clearText()
                     computer.leaveAll()
                 } else {
-                    address = scanned
+                    addressField.setTextAndPlaceCursorAtEnd(scanned)
                     leftAddress = scanned
                     tailnet = looksLikeTailnet(scanned)
                     tailnetTouched = false
-                    if (name.isBlank()) name = rexDeviceName(defaultName(scanned))
+                    if (name().isBlank()) nameField.setTextAndPlaceCursorAtEnd(rexDeviceName(defaultName(scanned)))
                 }
                 scanning = false
                 true
@@ -442,25 +457,33 @@ private val SIGN_IN_CHOICES: List<Pair<SshSignIn?, Int>> = listOf(
  * saved `ssh://` address that named Rex's socket.
  */
 @Stable
-class SshFields(target: RexEndpoint.SshTarget?) {
+class SshFields private constructor(host: String, port: String, user: String, socket: String?, left: Set<Part>) {
     enum class Part { Host, Port, User }
 
-    var host by mutableStateOf(target?.host.orEmpty())
-    var port by mutableStateOf(portText(target))
-    var user by mutableStateOf(target?.user.orEmpty())
-    var socket by mutableStateOf(target?.socket)
+    constructor(target: RexEndpoint.SshTarget?) : this(
+        target?.host.orEmpty(),
+        portText(target),
+        target?.user.orEmpty(),
+        target?.socket,
+        if (target != null) Part.entries.toSet() else emptySet(),
+    )
+
+    val hostField = TextFieldState(host)
+    val portField = TextFieldState(port)
+    val userField = TextFieldState(user)
+    val host: String get() = hostField.text.toString()
+    val port: String get() = portField.text.toString()
+    val user: String get() = userField.text.toString()
+    var socket by mutableStateOf(socket)
 
     // The fields that the user has left, and what the fields held when the user last left one or
     // asked to save. The problem under the fields comes from these, so it shows once the user leaves
     // the field it is about, and it does not change or move the rows below while they type.
-    private var left by mutableStateOf(if (target != null) Part.entries.toSet() else emptySet())
+    private var left by mutableStateOf(left)
     private var seen by mutableStateOf(listOf(host, port, user))
 
     fun fill(target: RexEndpoint.SshTarget) {
-        host = target.host
-        port = portText(target)
-        user = target.user
-        socket = target.socket
+        split(target) { hostField.setTextAndPlaceCursorAtEnd(it) }
     }
 
     /** Whether the fields hold [target] as they did when made from it. */
@@ -485,19 +508,26 @@ class SshFields(target: RexEndpoint.SshTarget?) {
 
     /**
      * `user@host[:port]` or an `ssh://` address typed into the computer field fills every field, and
-     * `host:port` fills the computer and the port. Returns whether it did.
+     * `host:port` fills the computer and the port. Returns whether it did. [setHost] puts the computer
+     * into its field, which an edit of that field does to its own text.
      */
-    fun split(text: String): Boolean {
+    fun split(text: String, setHost: (String) -> Unit = { hostField.setTextAndPlaceCursorAtEnd(it) }): Boolean {
         val t = text.trim()
         if ('@' !in t && !RexEndpoint.isSsh(t)) {
             if (t.count { it == ':' } != 1 || t.substringAfter(':').toIntOrNull() == null) return false
-            host = t.substringBefore(':')
-            port = t.substringAfter(':')
+            setHost(t.substringBefore(':'))
+            portField.setTextAndPlaceCursorAtEnd(t.substringAfter(':'))
             return true
         }
-        val target = RexEndpoint.parseSshTarget(t) ?: return false
-        fill(target)
+        split(RexEndpoint.parseSshTarget(t) ?: return false, setHost)
         return true
+    }
+
+    private fun split(target: RexEndpoint.SshTarget, setHost: (String) -> Unit) {
+        setHost(target.host)
+        portField.setTextAndPlaceCursorAtEnd(portText(target))
+        userField.setTextAndPlaceCursorAtEnd(target.user)
+        socket = target.socket
     }
 
     /** Why these fields do not make an SSH address, or null when they do. */
@@ -530,13 +560,9 @@ class SshFields(target: RexEndpoint.SshTarget?) {
         val Saver = listSaver<SshFields, String?>(
             save = { listOf(it.host, it.port, it.user, it.socket) + it.seen + it.left.joinToString(",") },
             restore = { v ->
-                SshFields(null).apply {
-                    host = v[0].orEmpty()
-                    port = v[1].orEmpty()
-                    user = v[2].orEmpty()
-                    socket = v[3]
+                val left = v[7].orEmpty().split(',').filter { it.isNotEmpty() }.map { Part.valueOf(it) }.toSet()
+                SshFields(v[0].orEmpty(), v[1].orEmpty(), v[2].orEmpty(), v[3], left).apply {
                     seen = v.subList(4, 7).map { it.orEmpty() }
-                    left = v[7].orEmpty().split(',').filter { it.isNotEmpty() }.map { Part.valueOf(it) }.toSet()
                 }
             },
         )
@@ -556,14 +582,16 @@ private fun GroupScope.sshFieldRows(fields: SshFields, mono: FontFamily, hostMod
     row {
         Field(
             label = stringResource(R.string.host_ssh_computer),
-            value = fields.host,
-            onValue = { typed ->
-                // A pasted user@host or ssh:// address fills every field.
-                if (typed.length - fields.host.length <= 1 || !fields.split(typed)) fields.host = typed
-            },
+            state = fields.hostField,
             placeholder = stringResource(R.string.host_ssh_computer_placeholder),
             style = RaxType.body.copy(fontFamily = mono),
             keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Next),
+            input = remember(fields) {
+                InputTransformation {
+                    // A pasted user@host or ssh:// address fills every field.
+                    if (length - originalText.length > 1) fields.split(asCharSequence().toString()) { replace(0, length, it) }
+                }
+            },
             onLeave = {
                 fields.split(fields.host)
                 fields.leave(SshFields.Part.Host)
@@ -574,33 +602,48 @@ private fun GroupScope.sshFieldRows(fields: SshFields, mono: FontFamily, hostMod
     row {
         Field(
             label = stringResource(R.string.host_ssh_port),
-            value = fields.port,
-            onValue = { typed -> fields.port = typed.filter { it.isDigit() }.take(5) },
+            state = fields.portField,
             placeholder = RexEndpoint.SSH_PORT.toString(),
             style = RaxType.body.copy(fontFamily = mono),
             keyboard = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+            input = PortInput,
             onLeave = { fields.leave(SshFields.Part.Port) },
         )
     }
     row {
         Field(
             label = stringResource(R.string.host_ssh_user),
-            value = fields.user,
-            onValue = { fields.user = it.trim() },
+            state = fields.userField,
             placeholder = stringResource(R.string.host_ssh_user_placeholder),
             style = RaxType.body.copy(fontFamily = mono),
             keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Next),
+            input = TrimInput,
             onLeave = { fields.leave(SshFields.Part.User) },
         )
     }
 }
 
+/** Keeps the digits of what is typed into a port field, five at most. */
+private val PortInput = InputTransformation {
+    val digits = asCharSequence().filter { it.isDigit() }.take(5)
+    if (digits.length != length) replace(0, length, digits)
+}
+
+/** Drops spaces around what is typed into a field. */
+private val TrimInput = InputTransformation {
+    val trimmed = asCharSequence().trim()
+    if (trimmed.length != length) replace(0, length, trimmed)
+}
+
 /** A private key, its passphrase and a password as the user types them, and whether the key opens. */
 @Stable
 internal class SecretEntry {
-    var privateKey by mutableStateOf("")
-    var passphrase by mutableStateOf("")
-    var password by mutableStateOf("")
+    val privateKeyField = TextFieldState()
+    val passphraseField = TextFieldState()
+    val passwordField = TextFieldState()
+    val privateKey: String get() = privateKeyField.text.toString()
+    val passphrase: String get() = passphraseField.text.toString()
+    val password: String get() = passwordField.text.toString()
     var keyCheck by mutableStateOf(SshKeys.Check.Ok)
 
     // The key and passphrase that keyCheck is for.
@@ -610,6 +653,8 @@ internal class SecretEntry {
 
     @Composable
     fun CheckKey() {
+        val privateKey = privateKey
+        val passphrase = passphrase
         LaunchedEffect(privateKey, passphrase) {
             // Opening a key with a passphrase takes a moment of hashing, so it waits until the typing stops.
             if (passphrase.isNotEmpty()) delay(400)
@@ -679,8 +724,7 @@ private fun LazyListScope.signInItems(
                     row {
                         Field(
                             label = stringResource(R.string.host_ssh_password),
-                            value = entry.password,
-                            onValue = { entry.password = it },
+                            state = entry.passwordField,
                             placeholder = if (hasPassword) stringResource(R.string.host_ssh_saved) else "",
                             style = RaxType.body,
                             keyboard = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
@@ -706,15 +750,13 @@ internal fun GroupScope.privateKeyRows(entry: SecretEntry, saved: Boolean, mono:
         var shown by remember { mutableStateOf(false) }
         Field(
             label = stringResource(R.string.host_ssh_private_key),
-            value = entry.privateKey,
-            onValue = { entry.privateKey = it },
+            state = entry.privateKeyField,
             placeholder = stringResource(if (saved) R.string.host_ssh_saved else R.string.host_ssh_private_key_placeholder),
             style = RaxType.footnote.copy(fontFamily = mono),
             keyboard = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
             modifier = keyModifier,
             // Still a multi-line field while hidden, so a pasted key keeps its line breaks.
-            singleLine = false,
-            maxLines = if (shown) 8 else 1,
+            lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = if (shown) 8 else 1),
             hidden = !shown,
             trailing = if (entry.privateKey.isEmpty()) null else {
                 {
@@ -732,8 +774,7 @@ internal fun GroupScope.privateKeyRows(entry: SecretEntry, saved: Boolean, mono:
         row {
             Field(
                 label = stringResource(R.string.host_ssh_passphrase),
-                value = entry.passphrase,
-                onValue = { entry.passphrase = it },
+                state = entry.passphraseField,
                 placeholder = "",
                 style = RaxType.body,
                 keyboard = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
@@ -773,17 +814,18 @@ data class SshSecrets(val privateKey: String?, val passphrase: String, val passw
 @Composable
 internal fun Field(
     label: String,
-    value: String,
-    onValue: (String) -> Unit,
+    state: TextFieldState,
     placeholder: String,
     style: TextStyle,
     keyboard: KeyboardOptions,
     modifier: Modifier = Modifier,
-    onDone: () -> Unit = {},
+    /** Changes what the user types or pastes before the field takes it. */
+    input: InputTransformation? = null,
+    /** Runs for the keyboard's action key, in place of what the key does by default. */
+    onDone: (() -> Unit)? = null,
     /** Runs when the user leaves the field after being in it. */
     onLeave: () -> Unit = {},
-    singleLine: Boolean = true,
-    maxLines: Int = if (singleLine) 1 else 8,
+    lineLimits: TextFieldLineLimits = TextFieldLineLimits.SingleLine,
     hidden: Boolean = false,
     /** A button at the end of the row, such as one that shows what [hidden] hides. */
     trailing: (@Composable () -> Unit)? = null,
@@ -792,25 +834,27 @@ internal fun Field(
     var focused by remember { mutableStateOf(false) }
     // The label and the padding are part of the field, so a tap anywhere on the row focuses it.
     BasicTextField(
-        value = value,
-        onValueChange = onValue,
-        modifier = modifier.fillMaxWidth().onFocusChanged {
-            if (focused && !it.isFocused) onLeave()
-            focused = it.isFocused
-        },
+        state = state,
+        modifier = modifier
+            .fillMaxWidth()
+            .onFocusChanged {
+                if (focused && !it.isFocused) onLeave()
+                focused = it.isFocused
+            }
+            .then(if (hidden) Modifier.semantics { password() } else Modifier),
+        inputTransformation = input,
         textStyle = style.copy(color = c.text),
-        singleLine = singleLine,
-        maxLines = maxLines,
-        visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
-        cursorBrush = SolidColor(c.accent),
         keyboardOptions = keyboard,
-        keyboardActions = KeyboardActions(onDone = { onDone() }),
-        decorationBox = { inner ->
+        onKeyboardAction = onDone?.let { done -> KeyboardActionHandler { done() } },
+        lineLimits = lineLimits,
+        cursorBrush = SolidColor(c.accent),
+        outputTransformation = if (hidden) Dots else null,
+        decorator = { inner ->
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = if (trailing == null) 16.dp else 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
                     Text(label, style = RaxType.footnote, color = c.textSecondary)
                     Box(Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                        if (value.isEmpty()) Text(placeholder, style = style, color = c.textTertiary, maxLines = 1)
+                        if (state.text.isEmpty()) Text(placeholder, style = style, color = c.textTertiary, maxLines = 1)
                         inner()
                     }
                 }
@@ -818,6 +862,12 @@ internal fun Field(
             }
         },
     )
+}
+
+/** Shows a dot for each character, as a password field does. */
+private val Dots = OutputTransformation {
+    // One character at a time, so the cursor keeps its place among the dots.
+    for (i in 0 until length) replace(i, i + 1, "\u2022")
 }
 
 fun looksLikeTailnet(address: String): Boolean {

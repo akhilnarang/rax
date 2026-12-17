@@ -1,5 +1,6 @@
 package de.uditkaro.rax.ui.hosts
 
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import de.uditkaro.rax.R
 import de.uditkaro.rax.rex.RexEndpoint
 import org.junit.Assert.assertEquals
@@ -63,7 +64,7 @@ class HostAddressTest {
 
         // An IPv6 address stays as typed, and a port that is not a number is not taken.
         assertFalse(fields.split("fd00::5"))
-        fields.host = "devbox:ssh"
+        fields.hostField.setTextAndPlaceCursorAtEnd("devbox:ssh")
         assertFalse(fields.split(fields.host))
         assertEquals(R.string.host_invalid_ssh_computer, fields.problem(tailnet = false))
     }
