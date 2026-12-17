@@ -97,14 +97,12 @@ class HostProxy private constructor(private val host: RexHost, private val sessi
     private var dialed = false
 
     init {
+        open += label
         scope.launch {
             quietly {
                 host.state.first { it.canCall(sessionId) }
                 val me = host.state.value.clientId
-                // Tunnels an earlier proxy in this session left: those no client owns, because Rax ended before it
-                // closed them or its connection came back as a new client, and those this client owns, because the
-                // connection was down when that proxy closed.
-                closeTunnels { label, owner -> label.startsWith(LABEL) && label != this@HostProxy.label && (owner == null || owner == me) }
+                closeTunnels { label, owner -> isLeftTunnel(label, owner, me, open) }
             }
         }
         scope.launch(acceptor) {
@@ -132,15 +130,20 @@ class HostProxy private constructor(private val host: RexHost, private val sessi
 
     /** Stops the proxy, ends its connections and closes its tunnels on the computer. */
     suspend fun close() = withContext(NonCancellable + Dispatchers.IO) {
-        quietly { server.close() }
-        sockets.forEach { quietly { it.close() } }
-        scope.coroutineContext.job.cancelAndJoin()
-        if (!lock.withLock { dialed }) return@withContext
-        // Rex keeps a client whose connection dropped for a minute, and its tunnels with it, so the proxy waits a
-        // little longer than that for the connection to come back.
-        withTimeoutOrNull(CLOSE_WAIT_MS) { host.state.first { it.canCall(sessionId) } } ?: return@withContext
-        // By label, so a tunnel whose dial was cancelled before its answer arrived closes too.
-        quietly { closeTunnels { label, _ -> label == this@HostProxy.label } }
+        try {
+            quietly { server.close() }
+            sockets.forEach { quietly { it.close() } }
+            scope.coroutineContext.job.cancelAndJoin()
+            if (!lock.withLock { dialed }) return@withContext
+            // Rex keeps a client whose connection dropped for a minute, and its tunnels with it, so the proxy waits
+            // a little longer than that for the connection to come back.
+            withTimeoutOrNull(CLOSE_WAIT_MS) { host.state.first { it.canCall(sessionId) } } ?: return@withContext
+            // By label, so a tunnel whose dial was cancelled before its answer arrived closes too.
+            quietly { closeTunnels { label, _ -> label == this@HostProxy.label } }
+        } finally {
+            // Tunnels that are still on the computer are now left, for a later proxy to close.
+            open -= label
+        }
     }
 
     /**
@@ -350,6 +353,18 @@ class HostProxy private constructor(private val host: RexHost, private val sessi
 
         /** The start of the label of every proxy's tunnel blocks. */
         private const val LABEL = "rax-browser"
+
+        /** The labels of the proxies that are open in this process, such as a browser's and a download's at one time. */
+        private val open: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+        /**
+         * Whether the tunnel block with [label], which client [owner] owns, is one that a proxy left in the session,
+         * so that a new proxy of client [me] closes it. A proxy in [open] closes its own. A tunnel is left with no
+         * owner when Rax ended before its proxy closed it, or when the connection came back as a new client, and
+         * with this client as its owner when the connection was down while its proxy closed.
+         */
+        internal fun isLeftTunnel(label: String, owner: String?, me: String?, open: Set<String>): Boolean =
+            label.startsWith(LABEL) && label !in open && (owner == null || owner == me)
 
         /** Idle tunnels are closed past this many, so a long visit to many sites does not fill the session with blocks. */
         private const val MAX_TUNNELS = 48

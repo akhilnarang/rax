@@ -292,4 +292,17 @@ class HostProxyTest {
         assertNull(answer.pass("SSH-2.0-OpenSSH\r\n\r\n".toByteArray()))
         assertTrue(answer.broken)
     }
+
+    @Test
+    fun aNewProxyClosesOnlyTheTunnelsThatAProxyLeft() {
+        val open = setOf("rax-browser aaaa", "rax-browser bbbb")
+        // A proxy that is open, such as the browser's while a download starts one of its own, keeps its tunnels.
+        assertFalse(HostProxy.isLeftTunnel("rax-browser aaaa", owner = "me", me = "me", open = open))
+        assertTrue(HostProxy.isLeftTunnel("rax-browser gone", owner = "me", me = "me", open = open))
+        assertTrue(HostProxy.isLeftTunnel("rax-browser gone", owner = null, me = "me", open = open))
+        // Rax on another device has its own proxies in the session.
+        assertFalse(HostProxy.isLeftTunnel("rax-browser gone", owner = "other", me = "me", open = open))
+        // A tunnel the user made.
+        assertFalse(HostProxy.isLeftTunnel("mine", owner = null, me = "me", open = open))
+    }
 }
