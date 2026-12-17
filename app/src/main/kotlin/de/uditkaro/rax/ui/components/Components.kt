@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -90,7 +91,9 @@ fun IconAction(
 fun SectionHeader(text: String, modifier: Modifier = Modifier) {
     Text(
         text,
-        modifier.padding(start = Metrics.screenPadding + 4.dp, end = Metrics.screenPadding, top = 24.dp, bottom = 8.dp),
+        modifier
+            .padding(start = Metrics.screenPadding + 4.dp, end = Metrics.screenPadding, top = 24.dp, bottom = 8.dp)
+            .semantics { heading() },
         style = RaxType.subhead,
         color = Rax.colors.textSecondary,
     )
