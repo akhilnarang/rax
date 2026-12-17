@@ -287,7 +287,6 @@ class HomeMappingTest {
             ancestors = listOf(process("bash"), process("nix-shell"), shell, login),
         )
         assertNull(programIcon(null, inNixShell))
-        assertEquals(R.drawable.ic_program_zsh, programIcon(null, ProcessReport(child = login, foreground = shell, ancestors = listOf(login))))
     }
 
     @Test

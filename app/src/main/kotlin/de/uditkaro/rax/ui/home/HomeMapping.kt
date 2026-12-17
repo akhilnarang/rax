@@ -60,7 +60,7 @@ private val programIcons: Map<String, Int> = buildMap {
 
     // Agents and AI tools
     logo(R.drawable.ic_program_claude, "claude", "claude-code", "claude code")
-    logo(R.drawable.ic_program_codex, "codex")
+    logo(R.drawable.ic_program_openai, "codex")
     logo(R.drawable.ic_program_googlegemini, "gemini")
     logo(R.drawable.ic_program_githubcopilot, "copilot")
     logo(R.drawable.ic_program_cursor, "cursor", "cursor-agent", "agent")
@@ -104,7 +104,7 @@ private val programIcons: Map<String, Int> = buildMap {
     logo(R.drawable.ic_program_huggingface, "hf", "huggingface-cli")
     logo(R.drawable.ic_program_ollama, "ollama")
 
-    // Editors and shells
+    // Editors
     logo(R.drawable.ic_program_neovim, "nvim", "neovim")
     logo(R.drawable.ic_program_vim, "vim", "vi")
     logo(R.drawable.ic_program_gnuemacs, "emacs", "emacsclient")
@@ -113,10 +113,6 @@ private val programIcons: Map<String, Int> = buildMap {
     logo(R.drawable.ic_program_kakoune, "kak", "kakoune")
     logo(R.drawable.ic_program_sublimetext, "subl", "sublime")
     logo(R.drawable.ic_program_nano, "nano")
-    logo(R.drawable.ic_program_zsh, "zsh")
-    logo(R.drawable.ic_program_gnubash, "bash")
-    logo(R.drawable.ic_program_fishshell, "fish")
-    logo(R.drawable.ic_program_nushell, "nu", "nushell")
 
     // Version control
     logo(R.drawable.ic_program_git, "git")

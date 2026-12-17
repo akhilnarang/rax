@@ -69,7 +69,7 @@ spacing, touch targets and colours stay the same everywhere. Icons are Material 
 drawables in `res/drawable`. Delete an icon when its last use goes.
 
 Program logos (`ic_program_*`) come from Simple Icons (CC0), and from Lobe Icons (MIT) for AI
-tools that Simple Icons lacks, such as Codex. `tools/program-icons.py` converts both. Boundary and
+tools that Simple Icons lacks, such as Kiro. `tools/program-icons.py` converts both. Boundary and
 Waypoint come from HashiCorp's Flight icons (MPL 2.0). A logo none of these has is traced to one
 colour from the project's own logo file (jj, yazi, Heroku, k9s), or drawn for Rax (Crush, kakoune,
 nano). Programs that have no logo but do one clear thing, such as `sleep`, `caffeinate`, `top`,
