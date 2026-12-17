@@ -16,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -23,6 +24,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
@@ -86,6 +88,9 @@ public fun GhosttyTerminal(
 ) {
     val scope = rememberCoroutineScope()
     val controller = remember(state) { TerminalController(state, scope) }
+    // The magnifier is in the terminal only while a selection drag shows it. Compose updates a magnifier with each
+    // recomposition, and that update throws while the terminal moves to another place in the UI.
+    val magnifying by remember(controller) { derivedStateOf { controller.magnifierCenter.isSpecified } }
     val focusRequester = remember { FocusRequester() }
     val density = LocalDensity.current
     val resolver = LocalFontFamilyResolver.current
@@ -181,7 +186,7 @@ public fun GhosttyTerminal(
             .terminalInput(controller)
             .focusable()
             .terminalPointerInput(controller, focusRequester, decay)
-            .selectionMagnifier { controller.magnifierCenter }
+            .then(if (magnifying) Modifier.selectionMagnifier { controller.magnifierCenter } else Modifier)
             .drawBehind {
                 controller.frame
                 drawTerminalBackground(controller)

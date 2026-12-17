@@ -24,6 +24,8 @@ data class RaxColors(
     val dark: Boolean,
     /** Behind everything. */
     val page: Color,
+    /** Behind the list and the panes of a tab that show next to each other on a wide screen. */
+    val backdrop: Color,
     /** A grouped list, a field group, a key. */
     val card: Color,
     /** A bottom sheet or a dialog. */

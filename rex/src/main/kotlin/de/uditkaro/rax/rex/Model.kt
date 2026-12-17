@@ -67,6 +67,8 @@ data class LayerView(
     @SerialName("layer_id") val id: String? = null,
     val kind: String = "tiled",
     val state: String? = null,
+    /** A floating layer's left, top, width and height, as shares of the tab's area. */
+    val bounds: List<Double>? = null,
     val layout: LayoutNode? = null,
     val blocks: List<BlockView>? = null,
 )

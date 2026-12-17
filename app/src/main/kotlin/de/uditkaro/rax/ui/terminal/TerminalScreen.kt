@@ -1,6 +1,7 @@
 package de.uditkaro.rax.ui.terminal
 
 import android.text.format.Formatter
+import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.rememberScrollState
@@ -48,6 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,6 +81,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -101,9 +106,11 @@ import de.uditkaro.rax.ui.components.RaxIcon
 import de.uditkaro.rax.ui.SystemActions
 import de.uditkaro.rax.ui.home.tabRow
 import de.uditkaro.rax.ui.tailnet.rememberTailnetSignIn
+import io.github.xchacha20_poly1305.libghostty.GhosttyTerminalSession
 import io.github.xchacha20_poly1305.libghostty.compose.GhosttyDialogs
 import io.github.xchacha20_poly1305.libghostty.compose.GhosttyJumpToBottomButton
 import io.github.xchacha20_poly1305.libghostty.compose.GhosttyTerminal
+import io.github.xchacha20_poly1305.libghostty.compose.GhosttyTerminalState
 import io.github.xchacha20_poly1305.libghostty.compose.rememberGhosttyTerminalState
 import kotlinx.coroutines.delay
 import kotlin.math.min
@@ -116,8 +123,10 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
     val themes by graph.themes.collectAsStateWithLifecycle()
     val header by vm.header.collectAsStateWithLifecycle()
     val target by vm.target.collectAsStateWithLifecycle()
-    val session by vm.session.collectAsStateWithLifecycle()
-    val view by vm.view.collectAsStateWithLifecycle()
+    val panes by vm.panes.collectAsStateWithLifecycle()
+    val pane = panes[target?.blockId]
+    val session = paneSession(pane)
+    val view = paneView(vm, pane)
     val working by vm.working.collectAsStateWithLifecycle()
     val sending by vm.sending.collectAsStateWithLifecycle()
     val signIn = rememberTailnetSignIn(graph)
@@ -130,41 +139,24 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
     terminalState.fontSizeRangeSp = Settings.FONT_SIZES
     // Images from the keyboard, and files pasted from the clipboard, go to the computer.
     terminalState.onReceiveContent = { vm.send(listOf(it.uri), it.release) }
-    val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> vm.send(uris) }
     val rootView = LocalView.current
-    // Ending the terminal's input session keeps the keyboard from coming back by itself when Rax returns.
-    val hideKeyboard: () -> Unit = {
-        terminalState.hideKeyboard()
-        ViewCompat.getWindowInsetsController(rootView)?.hide(WindowInsetsCompat.Type.ime())
-    }
+    val hideKeyboard: () -> Unit = { terminalState.hideKeyboard(rootView) }
 
     var actions by remember { mutableStateOf(false) }
     var moreKeys by remember { mutableStateOf(false) }
     var textBox by rememberSaveable { mutableStateOf(false) }
     var terminalFocused by remember { mutableStateOf(false) }
 
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle, vm) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_START -> vm.onVisible()
-                Lifecycle.Event.ON_STOP -> vm.onHidden()
-                else -> {}
-            }
-        }
-        lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
-    }
+    OnScreen(vm)
 
-    val tab = header.tab
-    val panes = header.panes
+    val chips = header.panes
     val imeVisible = WindowInsets.isImeVisible
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     val terminalBackground = Color(theme.terminal.background)
     val hasScreen = session != null && font != null
     // Keys reach the pane while it shows, and while it reconnects, when they wait for the connection.
     val typing = hasScreen && view.takesInput
-    val message = view is PaneView.Failed || view == PaneView.ElsewhereOwned || view == PaneView.Closed || view == PaneView.Unavailable
+    val message = view.isMessage
     LaunchedEffect(message) {
         if (message) hideKeyboard()
     }
@@ -197,12 +189,7 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
     val covered = { if (bar) (barHeight + belowBar.getBottom(density) - dockHeight).coerceAtLeast(0) else 0 }
     // In a short window the top bar moves out of sight first while the keyboard is open.
     val lift = { if (short && typingBar) min(covered(), topBarHeight) else 0 }
-    val hidden = object : PaddingValues {
-        override fun calculateLeftPadding(layoutDirection: LayoutDirection) = 0.dp
-        override fun calculateTopPadding() = 0.dp
-        override fun calculateRightPadding(layoutDirection: LayoutDirection) = 0.dp
-        override fun calculateBottomPadding() = with(density) { (covered() - lift()).toDp() }
-    }
+    val hidden = BottomPadding(density) { covered() - lift() }
 
     Box(
         Modifier
@@ -211,19 +198,22 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
     ) {
         Column(Modifier.fillMaxSize().offset { IntOffset(0, -lift()) }) {
-            TopBar(
-                title = header.title.ifEmpty { vm.live?.host?.name.orEmpty() },
-                subtitle = header.subtitle,
-                glyph = { tab?.let { ProgramGlyph(it.tile, behind = it.behind, height = 26.dp) } },
+            TabBar(
                 vm = vm,
+                header = header,
                 currentWindowId = target?.windowId,
-                // The tab menu and the actions need the tab's layout.
-                enabled = tab != null,
-                otherTabWaiting = header.otherTabWaiting,
                 working = working,
-                onBack = onBack,
+                leadIcon = R.drawable.ic_arrow_back,
+                leadLabel = stringResource(R.string.back),
+                onLead = onBack,
                 onActions = { actions = true },
-                onHeightChanged = { topBarHeight = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    // Its height below the status bar, which grows with the font size.
+                    .onSizeChanged { topBarHeight = it.height }
+                    .heightIn(min = TOP_BAR_HEIGHT)
+                    .padding(horizontal = 4.dp),
             )
 
             // Keeps the terminal from drawing over the top bar.
@@ -269,15 +259,15 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
                                 PaneAction.AllowLocalNetwork -> system.askLocalNetwork()
                             }
                         },
-                        onUseHere = vm::useHere,
+                        onUseHere = { pane?.useHere() },
                         onBack = onBack,
                     )
                 }
             }
 
             val switcher: @Composable (Modifier) -> Unit = { modifier ->
-                if (panes.size > 1) {
-                    PaneSwitcher(panes, target?.blockId, modifier, onPick = { id ->
+                if (chips.size > 1) {
+                    PaneSwitcher(chips, target?.blockId, modifier, onPick = { id ->
                         target?.let { vm.show(PaneTarget(it.windowId, id)) }
                     })
                 }
@@ -355,55 +345,82 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
         }
     }
 
+    PaneSheets(graph, vm, header, target, actions, onActions = { actions = it }, onTextBox = { textBox = true }, onLeave = onBack)
+    TerminalDialogs(terminalState)
+}
+
+/** The actions of [target]'s pane, tab and session while [actions] is set, and the picker for the files to send. */
+@Composable
+internal fun PaneSheets(
+    graph: AppGraph,
+    vm: TerminalViewModel,
+    header: PaneHeader,
+    target: PaneTarget?,
+    actions: Boolean,
+    onActions: (Boolean) -> Unit,
+    onTextBox: () -> Unit,
+    onLeave: () -> Unit,
+) {
+    val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> vm.send(uris) }
+    val tab = header.tab
     if (actions && target != null && tab != null) {
         ActionsSheet(
             graph = graph,
             vm = vm,
-            windowId = target!!.windowId,
-            blockId = target!!.blockId,
+            windowId = target.windowId,
+            blockId = target.blockId,
             tabTitle = tab.title,
-            paneTitle = panes.firstOrNull { it.id == target!!.blockId }?.title ?: tab.title,
+            paneTitle = header.panes.firstOrNull { it.id == target.blockId }?.title ?: tab.title,
             sessionName = header.sessionName,
             onSendFiles = { pickFiles.launch(arrayOf("*/*")) },
-            onTextBox = { textBox = true },
-            onDismiss = { actions = false },
-            onLeave = onBack,
+            onTextBox = onTextBox,
+            onDismiss = { onActions(false) },
+            onLeave = onLeave,
         )
     }
-    // Asks before an unsafe paste, and offers a tapped link.
-    GhosttyDialogs(terminalState, confirmColor = c.link, dismissColor = c.textSecondary)
 }
 
+/** The prompts that [terminal] raises: it asks before an unsafe paste, and offers a tapped link. */
 @Composable
-private fun TopBar(
-    title: String,
-    subtitle: String,
-    glyph: @Composable () -> Unit,
+internal fun TerminalDialogs(terminal: GhosttyTerminalState) {
+    val c = Rax.colors
+    GhosttyDialogs(terminal, confirmColor = c.link, dismissColor = c.textSecondary)
+}
+
+/**
+ * The shown tab's controls: a button that leaves it, its program, title and session, which open the tab switcher,
+ * and its actions. With [fill] the title takes the room between the buttons.
+ */
+@Composable
+internal fun TabBar(
     vm: TerminalViewModel,
+    header: PaneHeader,
     currentWindowId: String?,
-    enabled: Boolean,
-    otherTabWaiting: Boolean,
     working: Boolean,
-    onBack: () -> Unit,
+    leadIcon: Int,
+    leadLabel: String,
+    onLead: () -> Unit,
     onActions: () -> Unit,
-    onHeightChanged: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    fill: Boolean = true,
 ) {
     val c = Rax.colors
     var tabs by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val waitingElsewhere = stringResource(R.string.terminal_other_tab_waiting)
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .windowInsetsPadding(WindowInsets.statusBars)
-            // Its height below the status bar, which grows with the font size.
-            .onSizeChanged { onHeightChanged(it.height) }
-            .heightIn(min = TOP_BAR_HEIGHT)
-            .padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconAction(R.drawable.ic_arrow_back, stringResource(R.string.back), onBack)
-        Box(Modifier.weight(1f)) {
+    val tab = header.tab
+    val title = header.title.ifEmpty { vm.live?.host?.name.orEmpty() }
+    val subtitle = header.subtitle
+    // The tab menu and the actions need the tab's layout.
+    val enabled = tab != null
+    val otherTabWaiting = header.otherTabWaiting
+    // In the warning colour while a program in another tab waits for the user.
+    val arrow: @Composable (Dp) -> Unit = { size ->
+        if (enabled) RaxIcon(R.drawable.ic_expand_more, null, tint = if (otherTabWaiting) c.warning else c.textSecondary, size = size)
+    }
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        IconAction(leadIcon, leadLabel, onLead)
+        Box(Modifier.weight(1f, fill = fill)) {
             Row(
                 Modifier
                     .clip(RoundedCornerShape(12.dp))
@@ -413,7 +430,7 @@ private fun TopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                glyph()
+                tab?.let { ProgramGlyph(it.tile, behind = it.behind, height = 26.dp) }
                 Column(Modifier.weight(1f, fill = false)) {
                     Text(title, style = RaxType.headline, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -425,10 +442,11 @@ private fun TopBar(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        // In the warning colour while a program in another tab waits for the user.
-                        if (enabled) RaxIcon(R.drawable.ic_expand_more, null, tint = if (otherTabWaiting) c.warning else c.textSecondary, size = 16.dp)
+                        if (fill) arrow(16.dp)
                     }
                 }
+                // A bar as wide as its text has the arrow after both lines.
+                if (!fill) arrow(20.dp)
             }
             DropdownMenu(expanded = tabs, onDismissRequest = { tabs = false }) {
                 // Every tab's row follows the whole host, so it is read only while the menu is open.
@@ -472,7 +490,7 @@ private fun TopBar(
 
 /** How far the files on their way to the computer are, with a button that stops them. */
 @Composable
-private fun SendingPill(sending: Sending?, onStop: () -> Unit, modifier: Modifier) {
+internal fun SendingPill(sending: Sending?, onStop: () -> Unit, modifier: Modifier) {
     val c = Rax.colors
     // Keeps the last value while the pill fades out.
     var last by remember { mutableStateOf(sending) }
@@ -559,7 +577,7 @@ private fun PaneSwitcher(panes: List<PaneChip>, selected: String?, modifier: Mod
 }
 
 @Composable
-private fun PaneOverlay(
+internal fun PaneOverlay(
     view: PaneView,
     hostName: String,
     hasScreen: Boolean,
@@ -648,7 +666,7 @@ private fun Message(text: String, hasScreen: Boolean, action: String?, onAction:
     } else {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(
-                Modifier.padding(32.dp),
+                Modifier.widthIn(max = MESSAGE_WIDTH).padding(32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
@@ -665,6 +683,52 @@ private fun Modifier.placedIf(placed: Boolean) = layout { measurable, constraint
     layout(placeable.width, placeable.height) { if (placed) placeable.place(0, 0) }
 }
 
+/** Hides the keyboard, and ends the terminal's input session, which keeps it from coming back by itself when Rax returns. */
+internal fun GhosttyTerminalState.hideKeyboard(root: View) {
+    hideKeyboard()
+    ViewCompat.getWindowInsetsController(root)?.hide(WindowInsetsCompat.Type.ime())
+}
+
+/** Padding below only, of [pixels], which the layout reads, so it follows the keyboard frame by frame. */
+internal class BottomPadding(private val density: Density, private val pixels: () -> Int) : PaddingValues {
+    override fun calculateLeftPadding(layoutDirection: LayoutDirection) = 0.dp
+    override fun calculateTopPadding() = 0.dp
+    override fun calculateRightPadding(layoutDirection: LayoutDirection) = 0.dp
+    override fun calculateBottomPadding() = with(density) { pixels().coerceAtLeast(0).toDp() }
+}
+
+/** Tells [vm] when the screen comes into sight and when it leaves, so the panes are this device's only meanwhile. */
+@Composable
+internal fun OnScreen(vm: TerminalViewModel) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, vm) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> vm.onVisible()
+                Lifecycle.Event.ON_STOP -> vm.onHidden()
+                else -> {}
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            // A screen that another screen covers leaves without a stop.
+            vm.onHidden()
+        }
+    }
+}
+
+/** [pane]'s emulator. A pane's state starts from its own values, and not from those of the pane shown before it. */
+@Composable
+internal fun paneSession(pane: OpenPane?): GhosttyTerminalSession? = key(pane) { pane?.session?.collectAsStateWithLifecycle()?.value }
+
+/** What [pane]'s area shows, or what the screen shows while no pane is open. */
+@Composable
+internal fun paneView(vm: TerminalViewModel, pane: OpenPane?): PaneView {
+    val idle by vm.idleView.collectAsStateWithLifecycle()
+    return key(pane) { pane?.view?.collectAsStateWithLifecycle()?.value } ?: idle
+}
+
 /** The top bar's least height below the status bar. It grows with the font size. */
 private val TOP_BAR_HEIGHT = 60.dp
 
@@ -673,6 +737,9 @@ private val SWITCHER_CARD_INSET = 2.dp
 
 /** Windows shorter than this hide the top bar while the keyboard is open. */
 private val SHORT_WINDOW = 480.dp
+
+/** The widest a message without a screen gets, so its button stays a button in a wide pane. */
+private val MESSAGE_WIDTH = 420.dp
 
 /** How long a pane loads before the screen says so. */
 private const val LOADING_DELAY_MS = 400L

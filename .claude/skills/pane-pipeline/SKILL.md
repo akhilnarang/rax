@@ -5,10 +5,11 @@ description: How an open pane goes from Rex's data stream to the screen and back
 
 # From data stream to screen
 
-The chain is `TerminalStream` (`:rex`) → `TerminalViewModel` → `GhosttyTerminalSession` (the
+The chain is `TerminalStream` (`:rex`) → `OpenPane` → `GhosttyTerminalSession` (the
 `:ghostty` emulator) → the `GhosttyTerminal` composable, which draws it. The key bar sends keys
 through the composable's `GhosttyTerminalState`. One `TerminalViewModel` belongs to one terminal
-screen. It shows one pane at a time and can switch panes.
+screen and holds an `OpenPane` for each pane the screen shows. A phone shows one pane at a time and
+can switch panes. A wide screen shows every pane of the tab at once (see "A wide screen").
 
 ## Threads
 
@@ -18,8 +19,7 @@ screen. It shows one pane at a time and can switch panes.
 - `_session` is swapped on the main thread, and the old session is closed after the swap. If the
   coroutine is cancelled before the swap, because the user picked another pane, the new session is
   closed instead, so no native emulator leaks.
-- Ownership state (`wanted`, `owned`, `ownedSince`, `ownedBy`, `syncing`) changes on the main
-  thread only.
+- Ownership state (`PaneOwnership`) changes on the main thread only.
 - OkHttp's reader thread stops reading the data socket while 16 MiB of output wait unread, so a
   terminal that falls far behind slows the socket down. That thread also reads the pongs that keep
   the socket open, so a smaller limit would let a slow restore close the socket.
@@ -67,9 +67,9 @@ screen. It shows one pane at a time and can switch panes.
   moves up by the top bar's height. The key bar and the moved rows come only while the keyboard
   types into the terminal, that is while the terminal has focus and its window does too. A
   dialog's text field, such as rename's, takes the window's focus.
-- The last grid sent to Rex is kept for the whole process. A new emulator is resized to it on
+- The last grid a phone sent to Rex is kept for the whole process. A new emulator is resized to it on
   `terminalThread` before it shows, so rewrapping a long scrollback stays off the main thread, also
-  for the first pane a screen opens.
+  for the first pane a screen opens. On a wide screen each pane has its own size.
 - Rax sends the active terminal colours and whether the theme is light or dark with `set_theme`
   when a pane opens, on each new data connection, and when the theme changes. Like the size, Rex
   applies them while the phone owns the pane, and answers programs that ask for the background
@@ -78,25 +78,25 @@ screen. It shows one pane at a time and can switch panes.
 
 ## Ownership timing
 
-- `want(blockId)` sets the pane the phone should own and starts `syncOwnership` in the app scope,
-  once. The loop runs until `wanted == owned`: it releases first, then takes, waiting up to 90 s each
+- `PaneOwnership.want(blockId)` adds a pane the phone should own and starts its loop in the app scope,
+  once. The loop runs until the phone owns the wanted panes and no others: it releases first, then takes, waiting up to 90 s each
   time for a connection that has attached the session (`HostState.canCall`). It runs in the app scope so a release still goes out after the screen
   is gone. A take or release whose answer was lost (the connection dropped, or Rex did not answer
   in time) goes out again, because Rex may or may not have run it.
 - The view revision is read before a take. A later view where the pane's `owner` is another client
   means another device took it, and the pane shows `ElsewhereOwned`. That is a flag apart from the
   stream status, so a reconnecting stream does not clear it. Only Use here or another pane does.
-- A control connection that comes back as a new client owns no panes, so Rax forgets `owned` and
-  takes the pane again when the new stream starts.
+- A control connection that comes back as a new client owns no panes, so Rax forgets the panes it
+  owned and takes each again when its new stream starts.
 - On `ON_START` the screen calls `onVisible` (take, if Live), and on `ON_STOP` it calls `onHidden`
   (release). A stream that resumes takes the pane again if the screen is visible. After 30 s out of
   sight, the stream ends, so the phone does not download output nobody sees. `onVisible` starts it
-  again with `show(target, restart = true)`, and the last screen shows as Reconnecting until the
+  again, and the last screen shows as Reconnecting until the
   new snapshot arrives. `onCleared`
   releases, cancels the stream (which closes the socket with 1000), and closes the emulator.
-- `show`, `onVisible`, `onHidden` and `onCleared` tell `AppGraph.paneOnScreen` which pane the user
-  sees, or that there is none, so the alerts can skip that pane. A screen that leaves after the
-  next screen has shown its pane does not clear it.
+- `show`, `onVisible`, `onHidden` and `onCleared` tell `AppGraph.panesOnScreen` which panes the user
+  sees, or that there is none, so the alerts can skip those panes. A screen that leaves after the
+  next screen has shown its panes does not clear them.
 - Retry on the same pane keeps it owned, so its size does not go to the desktop and back. Keys that
   the old `PaneInput` still has, such as the rest of a paste, go out before keys typed after it.
 
@@ -117,8 +117,8 @@ area is never blank without a reason on screen:
   pane" or "Lost the connection to this pane") with Retry. The 20 s start when a live
   stream drops, and time spent waiting for the host itself does not count. The stream keeps
   trying underneath and turns Live by itself if it recovers.
-- Retry reconnects the host (and starts the tailnet node for tailnet hosts) and restarts the
-  stream with `show(target, restart = true)`.
+- Retry reconnects the host (and starts the tailnet node for tailnet hosts) and restarts each
+  stream that is not live.
 - `ElsewhereOwned`, `Closed` and `Unavailable` are messages with one action: Use here, Back, Back.
 - Over the last screen, a message is a card at the top, and the screen under it still scrolls and
   selects. The emulator's input goes nowhere until the view is `Live` or `Reconnecting` again, so
@@ -146,6 +146,22 @@ menu until Rex answers, and the screen then shows the new pane.
 
 A notification for a pane of the session that is open already switches that screen to the pane,
 so it keeps its emulator. Any other notification opens the pane on top of Home.
+
+## A wide screen
+
+In a window at least 600dp wide and 480dp tall, `WideTerminalScreen` shows every terminal pane of
+the tab at once. `tabPanes` and `tabBoxes` in `PaneLayout.kt` turn the tab's view into a box per
+pane: the tiled layout, then the floating layers at their bounds, without minimized ones. A zoomed
+pane of the tiled layer fills it, and a zoomed floating pane shows alone, as in Rex's windows.
+
+- The ViewModel opens an `OpenPane` for each pane of the layout and closes the others as the
+  layout changes. Each has its own stream, emulator and size, and the phone owns all of them.
+- The pane touched last gets the keys (`focus`). When that pane leaves the layout but stays in the
+  tab, as while another pane is zoomed, the keys go to a pane that shows. A pane the tab does not
+  list yet, such as one a split made a moment ago, shows alone until the layout has it.
+- The key bar comes only with the keyboard. Each pane's rows move up under the keyboard as on a
+  phone. While the keyboard covers the pane that gets the keys, all panes move up until that pane
+  is clear of it or reaches the top.
 
 ## `:ghostty` rules
 

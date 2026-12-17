@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.ViewModel
@@ -41,8 +42,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** Home. With [side] it is the list next to an open tab on a wide screen. */
 @Composable
-fun HomeRoute(graph: AppGraph, system: SystemActions, open: (Screen) -> Unit) {
+fun HomeRoute(graph: AppGraph, system: SystemActions, open: (Screen) -> Unit, side: SideList? = null) {
     val context = LocalContext.current
     val resources = context.resources
     val settings by graph.settings.collectAsStateWithLifecycle()
@@ -57,6 +59,7 @@ fun HomeRoute(graph: AppGraph, system: SystemActions, open: (Screen) -> Unit) {
     val scope = rememberCoroutineScope()
     var creating by remember { mutableStateOf(emptySet<String>()) }
     var refreshing by remember { mutableStateOf(false) }
+    val folds = rememberSaveable(saver = Folds.Saver) { Folds() }
     val actions = remember(graph, system, signIn, scope) {
         // A host makes one session at a time, and a session one tab, with a spinner where it was asked for.
         fun create(key: String, make: suspend () -> Unit) {
@@ -144,14 +147,27 @@ fun HomeRoute(graph: AppGraph, system: SystemActions, open: (Screen) -> Unit) {
     }
 
     val update by graph.updater.state.collectAsStateWithLifecycle()
-    HomeScreen(
-        state = home,
-        mono = mono,
-        actions = actions,
-        creating = creating,
-        updateAvailable = update !is UpdateState.None,
-        refreshing = refreshing,
-    )
+    if (side != null) {
+        HomeSideList(
+            state = home,
+            actions = actions,
+            creating = creating,
+            folds = folds,
+            side = side,
+            updateAvailable = update !is UpdateState.None,
+            refreshing = refreshing,
+        )
+    } else {
+        HomeScreen(
+            state = home,
+            mono = mono,
+            actions = actions,
+            creating = creating,
+            folds = folds,
+            updateAvailable = update !is UpdateState.None,
+            refreshing = refreshing,
+        )
+    }
 }
 
 /**

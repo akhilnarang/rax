@@ -14,6 +14,8 @@
     <string name="welcome_title">Connect to Rex</string>
     <string name="add_host">Add host</string>
     <string name="home_waiting">Needs you</string>
+    <string name="list_hide">Hide the list</string>
+    <string name="list_show">Show the list</string>
     <string name="collapse">Collapse</string>
     <string name="expand">Expand</string>
     <plurals name="tab_count">

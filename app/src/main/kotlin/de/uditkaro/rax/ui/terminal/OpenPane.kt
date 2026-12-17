@@ -1,0 +1,401 @@
+package de.uditkaro.rax.ui.terminal
+
+import android.app.Application
+import android.content.res.Resources
+import android.os.SystemClock
+import android.util.Log
+import android.widget.Toast
+import de.uditkaro.rax.R
+import de.uditkaro.rax.rex.PaneInput
+import de.uditkaro.rax.rex.PaneTheme
+import de.uditkaro.rax.rex.RexException
+import de.uditkaro.rax.rex.RexHost
+import de.uditkaro.rax.rex.TerminalStream
+import de.uditkaro.rax.ui.home.Link
+import de.uditkaro.rax.ui.home.Need
+import io.github.xchacha20_poly1305.libghostty.GhosttyTerminalSession
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** A terminal's size as Rex takes it: its grid, and one cell in pixels. */
+internal class PaneSize(val columns: Int, val rows: Int, val cellWidth: Int, val cellHeight: Int)
+
+/**
+ * One pane that a screen shows: its stream goes to a terminal emulator, and the user's keys go to Rex. While the
+ * pane is visible, Rax owns it and sets its size. Its methods are for the main thread.
+ *
+ * Input that is still going out when the pane closes uses [screenScope]. [startGrid] gives the size a new emulator
+ * starts at while the pane has sent no size of its own, and [onGrid] gets each size the pane sends.
+ */
+class OpenPane internal constructor(
+    private val app: Application,
+    private val rex: RexHost,
+    private val sessionId: String,
+    val blockId: String,
+    private val screenScope: CoroutineScope,
+    link: StateFlow<Link?>,
+    private val ownership: PaneOwnership,
+    private var visible: Boolean,
+    @Volatile private var theme: PaneTheme?,
+    private val startGrid: () -> PaneSize?,
+    private val onGrid: (PaneSize) -> Unit,
+) {
+    private val scope = CoroutineScope(screenScope.coroutineContext + SupervisorJob(screenScope.coroutineContext.job))
+
+    private val _session = MutableStateFlow<GhosttyTerminalSession?>(null)
+    val session: StateFlow<GhosttyTerminalSession?> = _session.asStateFlow()
+
+    private val _status = MutableStateFlow(PaneStatus.Opening)
+    val status: StateFlow<PaneStatus> = _status.asStateFlow()
+
+    /** Another device took the pane. Main thread only; Use here ends it. */
+    private val elsewhere = MutableStateFlow(false)
+
+    private val loaded = MutableStateFlow(0L)
+    private val stalled = MutableStateFlow(false)
+
+    /** When the stream last moved forward, on the [SystemClock.elapsedRealtime] clock. */
+    @Volatile private var lastProgress = SystemClock.elapsedRealtime()
+
+    val view: StateFlow<PaneView> = combine(combine(_status, elsewhere) { s, e -> s to e }, _session, link, loaded, stalled) {
+            (status, takenElsewhere), session, link, bytes, stalled ->
+        paneView(app.resources, status, takenElsewhere, session != null, link, bytes, stalled)
+    }.stateIn(scope, SharingStarted.Eagerly, PaneView.Loading(connecting = false, bytes = 0))
+
+    /** The stream is read, and emulators are made and fed, on this one thread, in stream order. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val terminalThread = Dispatchers.Default.limitedParallelism(1)
+
+    private var streamJob: Job? = null
+    private var input: PaneInput? = null
+    private var closed = false
+
+    /** Ends the stream once the pane has been out of sight for [HIDDEN_STREAM_MS]. */
+    private var pauseJob: Job? = null
+    /** The stream ended because the pane was out of sight, so it starts again when the pane shows. */
+    private var paused = false
+
+    /**
+     * Output that arrived before this moment, on the [System.nanoTime] clock, is already in the screen Rex drew for
+     * the emulator. Read and written on [terminalThread].
+     */
+    private var drawnUntil = Long.MIN_VALUE
+
+    /** The size this pane last sent to Rex. */
+    @Volatile private var grid: PaneSize? = null
+
+    init {
+        scope.launch {
+            watchStall(_status, link, stalled, lastProgress = { lastProgress }, onOnline = { lastProgress = SystemClock.elapsedRealtime() })
+        }
+        start()
+    }
+
+    /**
+     * Opens the pane's stream, unless one is open. With [restart] it opens again in any case. The last screen
+     * stays, and the pane stays this device's, so its size does not go to the desktop and back.
+     */
+    fun start(restart: Boolean = false) {
+        if (closed || (!restart && streamJob?.isActive == true)) return
+        streamJob?.cancel()
+        val oldInput = input
+        oldInput?.close()
+        _status.value = PaneStatus.Opening
+        loaded.value = 0
+        stalled.value = false
+        lastProgress = SystemClock.elapsedRealtime()
+        // Keys still going out to this pane, such as the rest of a paste, go before new ones.
+        val paneInput = PaneInput(rex, sessionId, blockId, screenScope, before = oldInput, onDropped = ::inputDropped)
+        input = paneInput
+        theme?.let(paneInput::setTheme)
+        // Keys typed on the last screen while the stream comes back go out on the new connection.
+        _session.value?.transport = transport(paneInput)
+        streamJob = scope.launch(terminalThread) {
+            TerminalStream(rex, sessionId, blockId).events().collect { e -> onStreamEvent(e, paneInput) }
+        }
+    }
+
+    private suspend fun onStreamEvent(e: TerminalStream.Event, paneInput: PaneInput) {
+        if (e !is TerminalStream.Event.Interrupted && e !is TerminalStream.Event.Closed) {
+            lastProgress = SystemClock.elapsedRealtime()
+        }
+        when (e) {
+            is TerminalStream.Event.Loading -> loaded.value = e.bytes
+            is TerminalStream.Event.Started -> show(e.snapshot, paneInput)
+            is TerminalStream.Event.Output -> if (e.receivedAt >= drawnUntil) _session.value?.feedOutput(e.bytes)
+            is TerminalStream.Event.Resize, is TerminalStream.Event.Exited -> Unit
+            TerminalStream.Event.Interrupted -> {
+                // A stream that drops after a quiet time gets the whole stall time to come back.
+                if (_status.value == PaneStatus.Live) lastProgress = SystemClock.elapsedRealtime()
+                _status.value = PaneStatus.Reconnecting
+            }
+            TerminalStream.Event.Resumed -> if (_status.value == PaneStatus.Reconnecting) {
+                _status.value = PaneStatus.Live
+                // The screen may have released the pane while the stream was down.
+                scope.launch(Dispatchers.Main) { take() }
+            }
+            TerminalStream.Event.Closed -> _status.value = PaneStatus.Closed
+        }
+    }
+
+    /** Makes the emulator for a stream that starts with [snapshot], and shows it. */
+    private suspend fun show(snapshot: ByteArray?, paneInput: PaneInput) {
+        val restored = snapshot?.let { GhosttyTerminalSession.restore(it, options()) }
+        if (snapshot != null && restored == null) {
+            Log.w(TAG, "snapshot did not restore, ${snapshot.size} bytes; redrawing from the screen")
+        }
+        drawnUntil = Long.MIN_VALUE
+        val session = restored ?: redrawn() ?: run {
+            // Without Rex's screen the pane would stay blank until the program draws again.
+            _status.value = PaneStatus.Failed
+            currentCoroutineContext().job.cancel()
+            return
+        }
+        var swapped = false
+        try {
+            // Rewrapping a long scrollback to the screen's grid takes a while; doing it here, before the
+            // emulator shows, keeps it off the main thread.
+            (grid ?: startGrid())?.let { session.resize(it.columns, it.rows, it.cellWidth, it.cellHeight) }
+            session.transport = transport(paneInput)
+            // A new data connection can come from a new client, which starts with Rex's colours.
+            theme?.let(paneInput::setTheme)
+            withContext(Dispatchers.Main) {
+                val old = _session.value
+                _session.value = session
+                old?.close()
+                swapped = true
+            }
+        } catch (c: CancellationException) {
+            // The pane left the screen before it could show.
+            if (!swapped) session.close()
+            throw c
+        }
+        loaded.value = 0
+        _status.value = PaneStatus.Live
+    }
+
+    /**
+     * An emulator with the screen Rex draws as escape sequences, for a snapshot this build cannot read. It starts at
+     * the pane's size on Rex, so rows and the cursor land where Rex has them. Null if Rex cannot send the screen.
+     */
+    private suspend fun redrawn(): GhosttyTerminalSession? {
+        var screen: ScreenDump? = null
+        for (attempt in 1..REDRAW_TRIES) {
+            screen = try {
+                readScreenDump(
+                    call = { method, args -> rex.client.callBlock(sessionId, blockId, method, args) },
+                    onProgress = { lastProgress = SystemClock.elapsedRealtime() },
+                ) ?: return null
+            } catch (e: RexException) {
+                // The connection dropped, or a new one has not attached the session yet.
+                rex.state.first { it.canCall(sessionId) }
+                continue
+            }
+            break
+        }
+        if (screen == null) return null
+        val session = GhosttyTerminalSession(options(screen.columns, screen.rows))
+        screen.parts.forEach { session.feedOutput(it) }
+        drawnUntil = screen.drawnAt
+        return session
+    }
+
+    fun setTheme(theme: PaneTheme) {
+        this.theme = theme
+        input?.setTheme(theme)
+    }
+
+    // Rex's own terminal answers the program's queries and sends it the reports it asks for, so the
+    // emulator here only passes on what the user types.
+    private fun options(columns: Int = 80, rows: Int = 24) = GhosttyTerminalSession.Options(
+        columns = columns,
+        rows = rows,
+        reportedVersion = "Rax",
+        terminfoName = "xterm-256color",
+        repliesToProgram = false,
+    )
+
+    private fun transport(paneInput: PaneInput) = object : GhosttyTerminalSession.Transport {
+        // Under a message the last screen still scrolls, and a tap or scroll there must not reach a program that
+        // reads the mouse.
+        override fun sendInput(data: ByteArray) {
+            if (view.value.takesInput) paneInput.send(data)
+        }
+
+        override fun sendResize(columns: Int, rows: Int, widthPixels: Int, heightPixels: Int) {
+            val cellWidth = widthPixels / columns.coerceAtLeast(1)
+            val cellHeight = heightPixels / rows.coerceAtLeast(1)
+            val size = PaneSize(columns, rows, cellWidth, cellHeight)
+            grid = size
+            onGrid(size)
+            paneInput.resize(columns, rows, cellWidth, cellHeight)
+            scope.launch(Dispatchers.Main) { take() }
+        }
+
+        override fun close() = Unit
+    }
+
+    /** Opens the stream again if it is not live. */
+    fun retry() {
+        if (_status.value != PaneStatus.Live) start(restart = true)
+    }
+
+    /** Asks for the pane back from the device that took it. */
+    fun useHere() {
+        elsewhere.value = false
+        ownership.want(blockId)
+    }
+
+    internal fun takenElsewhere() {
+        elsewhere.value = true
+    }
+
+    /** Makes the pane this device's while the screen shows it. */
+    private fun take() {
+        if (visible && !closed && !elsewhere.value) ownership.want(blockId)
+    }
+
+    /** Makes the pane this device's again, after it was released or a new client lost it. */
+    internal fun takeIfLive() {
+        if (_status.value == PaneStatus.Live) take()
+    }
+
+    fun onVisible() {
+        visible = true
+        pauseJob?.cancel()
+        pauseJob = null
+        if (paused) {
+            paused = false
+            start(restart = true)
+            return
+        }
+        takeIfLive()
+    }
+
+    fun onHidden() {
+        visible = false
+        ownership.release(blockId)
+        // Output that nobody sees costs data and battery. Alerts need only the control connection.
+        pauseJob?.cancel()
+        pauseJob = scope.launch {
+            delay(HIDDEN_STREAM_MS)
+            if (streamJob?.isActive == true) {
+                streamJob?.cancel()
+                paused = true
+            }
+        }
+    }
+
+    /** The pane left the screen: releases it, ends its stream, which closes the socket with 1000, and frees its emulator. */
+    internal fun close() {
+        closed = true
+        ownership.release(blockId)
+        scope.cancel()
+        input?.close()
+        val session = _session.value
+        _session.value = null
+        session?.close()
+    }
+
+    private fun inputDropped() {
+        screenScope.launch(Dispatchers.Main) {
+            Toast.makeText(app, R.string.terminal_input_dropped, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private companion object {
+        const val TAG = "OpenPane"
+
+        /** How often Rax reads a pane's screen again when the reads fail in a way that can pass. */
+        const val REDRAW_TRIES = 3
+
+        /** How long the stream of a pane that is out of sight stays open, like the control connection's grace period. */
+        const val HIDDEN_STREAM_MS = 30_000L
+    }
+}
+
+/** What the terminal area shows for a pane whose stream has [status]. */
+internal fun paneView(
+    r: Resources,
+    status: PaneStatus,
+    takenElsewhere: Boolean,
+    hasScreen: Boolean,
+    link: Link?,
+    bytes: Long,
+    stalled: Boolean,
+): PaneView = when {
+    status == PaneStatus.Unavailable -> PaneView.Unavailable
+    status == PaneStatus.Closed -> PaneView.Closed
+    takenElsewhere -> PaneView.ElsewhereOwned
+    else -> when (link) {
+        is Link.Offline -> PaneView.Failed(link.message, PaneAction.Retry.takeIf { link.retryable })
+        is Link.Blocked -> when (link.need) {
+            Need.TailscaleSignIn -> PaneView.Failed(r.getString(R.string.link_needs_tailnet), PaneAction.SignIn)
+            Need.LocalNetwork -> PaneView.Failed(r.getString(R.string.link_needs_local_network), PaneAction.AllowLocalNetwork)
+            Need.HostKey -> PaneView.Failed(r.getString(R.string.link_needs_host_key), null)
+            Need.JumpHostKey -> PaneView.Failed(r.getString(R.string.link_needs_jump_host_key), null)
+        }
+        null, Link.Connecting -> if (hasScreen) PaneView.Reconnecting else PaneView.Loading(connecting = true, bytes = 0)
+        is Link.Online -> when {
+            status == PaneStatus.Live && hasScreen -> PaneView.Live
+            status == PaneStatus.Failed -> PaneView.Failed(r.getString(R.string.terminal_failed), PaneAction.Retry)
+            stalled -> PaneView.Failed(r.getString(if (hasScreen) R.string.terminal_lost else R.string.terminal_failed), PaneAction.Retry)
+            hasScreen -> PaneView.Reconnecting
+            else -> PaneView.Loading(connecting = false, bytes = bytes)
+        }
+    }
+}
+
+/**
+ * Sets [stalled] while a pane that loads or reconnects has had nothing arrive for [STALL_MS], counted from
+ * [lastProgress] on the [SystemClock.elapsedRealtime] clock. Time spent waiting for the computer does not count:
+ * [onOnline] runs each time the computer comes online, so the caller can start the time again.
+ */
+internal suspend fun watchStall(
+    status: Flow<PaneStatus>,
+    link: Flow<Link?>,
+    stalled: MutableStateFlow<Boolean>,
+    lastProgress: () -> Long,
+    onOnline: () -> Unit,
+) {
+    val online = link.map { it is Link.Online }.distinctUntilChanged().onEach { if (it) onOnline() }
+    combine(status, online) { s, isOnline -> isOnline && (s == PaneStatus.Opening || s == PaneStatus.Reconnecting) }
+        .distinctUntilChanged()
+        .collectLatest { waiting ->
+            if (!waiting) {
+                stalled.value = false
+                return@collectLatest
+            }
+            while (true) {
+                val left = lastProgress() + STALL_MS - SystemClock.elapsedRealtime()
+                stalled.value = left <= 0
+                // Once stalled, look again each second, so the pane comes back as soon as anything arrives.
+                delay(if (left > 0) left else 1_000)
+            }
+        }
+}
+
+/** How long a pane may load or reconnect with nothing arriving before Rax calls it failed. */
+private const val STALL_MS = 20_000L

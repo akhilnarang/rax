@@ -98,6 +98,7 @@ class ThemeCatalog(val themes: List<RexTheme>) {
                 colors = RaxColors(
                     dark = source.dark,
                     page = page,
+                    backdrop = c("surfaceSubtle"),
                     card = card,
                     // Sheets and dialogs hold cards and fields, which must stand out from them as
                     // much as from the page.

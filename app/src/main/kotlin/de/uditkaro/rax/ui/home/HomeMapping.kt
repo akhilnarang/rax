@@ -439,12 +439,15 @@ fun tabRow(
     val where = shortPath(facts?.cwd, facts?.process?.home)
     val waiting = facts?.waiting
     val working = facts?.working
-    val detail = when {
-        waiting != null -> waitingText(r, waiting)
-        working != null -> working.msg?.takeIf { it.isNotBlank() } ?: r.getString(R.string.status_working)
+    val runs = when {
         program != null && program != title && where != null -> r.getString(R.string.program_in, program, where)
         where != null -> where
         else -> program?.takeIf { it != title }
+    }
+    val detail = when {
+        waiting != null -> waitingText(r, waiting)
+        working != null -> working.msg?.takeIf { it.isNotBlank() } ?: r.getString(R.string.status_working)
+        else -> runs
     }
     return TabRow(
         hostId = hostId,
@@ -454,6 +457,7 @@ fun tabRow(
         paneId = paneId,
         title = title,
         detail = detail,
+        runs = runs,
         tile = tile,
         behind = window.blocks.filter { it.isTerminal && it.id != null && it.id != paneId }.map { paneTile(blocks[it.id]) },
         waiting = waiting != null,

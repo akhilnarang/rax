@@ -22,6 +22,28 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.FirstBaseline
+import androidx.compose.ui.layout.Layout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -43,7 +65,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -100,18 +121,33 @@ class HomeActions(
     val refresh: () -> Unit,
 )
 
+/**
+ * What the list shows of the tab that is open next to it, on a wide screen: which tab it is, and whether one of its
+ * actions waits for Rex.
+ */
+class SideList(
+    val hostId: String?,
+    val sessionId: String?,
+    val tabId: String?,
+    val working: Boolean,
+    val onActions: () -> Unit,
+    val onHide: () -> Unit,
+) {
+    fun shows(tab: TabRow) = tab.hostId == hostId && tab.sessionId == sessionId && tab.tabId == tabId
+}
+
 /** [creating] holds the ID of each host that gets a new session, and the key of each session that gets a new tab. */
 @Composable
-fun HomeScreen(
+internal fun HomeScreen(
     state: HomeState,
     mono: FontFamily,
     actions: HomeActions,
     creating: Set<String>,
+    folds: Folds,
     updateAvailable: Boolean = false,
     refreshing: Boolean = false,
 ) {
     val empty = state.hosts.isEmpty()
-    val folds = remember { Folds() }
     LargeTitleScreen(
         title = stringResource(if (empty) R.string.welcome_title else R.string.home_title),
         onBack = null,
@@ -134,13 +170,71 @@ fun HomeScreen(
                 }
             }
         }
-        state.hosts.forEach { card -> host(card, actions, creating, folds) }
+        state.hosts.forEach { card -> host(card, actions, creating, folds, side = null) }
     }
 }
 
-/** Settings, with a dot when an update is out. */
+/**
+ * Home next to an open tab on a wide screen: the same hosts, sessions and tabs, as rows without cards. The open
+ * tab's row is marked and has the tab's actions.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingsAction(updateAvailable: Boolean, onClick: () -> Unit) {
+internal fun HomeSideList(
+    state: HomeState,
+    actions: HomeActions,
+    creating: Set<String>,
+    folds: Folds,
+    side: SideList,
+    updateAvailable: Boolean = false,
+    refreshing: Boolean = false,
+) {
+    val c = Rax.colors
+    Column(
+        Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.safeDrawing.only(WindowInsetsSides.Start)))
+            .imePadding()
+            .padding(top = 4.dp),
+    ) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            IconAction(R.drawable.ic_left_panel_close, stringResource(R.string.list_hide), side.onHide)
+            SettingsAction(updateAvailable, actions.settings, behind = c.backdrop)
+        }
+        val pull = rememberPullToRefreshState()
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = actions.refresh,
+            state = pull,
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = pull,
+                    isRefreshing = refreshing,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                    containerColor = c.card,
+                    color = c.accent,
+                )
+            },
+        ) {
+            val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 16.dp
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottom)) {
+                if (state.waiting.isNotEmpty()) {
+                    item(key = "waiting") {
+                        Column {
+                            SideHeader(stringResource(R.string.home_waiting))
+                            state.waiting.forEach { tab -> SideTab(tab, side, actions.openTab, showSession = true) }
+                        }
+                    }
+                }
+                state.hosts.forEach { card -> host(card, actions, creating, folds, side) }
+            }
+        }
+    }
+}
+
+/** Settings, with a dot when an update is out. The dot has a ring in the colour [behind] it. */
+@Composable
+private fun SettingsAction(updateAvailable: Boolean, onClick: () -> Unit, behind: Color = Rax.colors.page) {
     val c = Rax.colors
     Box {
         IconAction(
@@ -154,7 +248,7 @@ private fun SettingsAction(updateAvailable: Boolean, onClick: () -> Unit) {
                     .align(Alignment.TopEnd)
                     .padding(top = 9.dp, end = 9.dp)
                     .size(11.dp)
-                    .background(c.page, CircleShape)
+                    .background(behind, CircleShape)
                     .padding(2.dp)
                     .background(c.accent, CircleShape),
             )
@@ -162,10 +256,20 @@ private fun SettingsAction(updateAvailable: Boolean, onClick: () -> Unit) {
     }
 }
 
-/** How many sessions are folding their tabs away or unfolding them. */
+/** The sessions whose tabs are folded away, by [SessionGroup.key], and how many sessions fold or unfold right now. */
 @Stable
-private class Folds {
+internal class Folds(folded: Set<String> = emptySet()) {
+    var folded by mutableStateOf(folded)
+        private set
     var running by mutableIntStateOf(0)
+
+    fun toggle(session: SessionGroup) {
+        folded = if (session.key in folded) folded - session.key else folded + session.key
+    }
+
+    companion object {
+        val Saver = listSaver<Folds, String>(save = { it.folded.toList() }, restore = { Folds(it.toSet()) })
+    }
 }
 
 /**
@@ -176,11 +280,12 @@ private fun LazyItemScope.animated(folds: Folds): Modifier = Modifier.animateIte
     placementSpec = if (folds.running > 0) null else spring(stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntOffset.VisibilityThreshold),
 )
 
-private fun LazyListScope.host(card: HostCard, actions: HomeActions, creating: Set<String>, folds: Folds) {
+/** A host and its sessions. With [side], they are rows of the list next to an open tab. */
+private fun LazyListScope.host(card: HostCard, actions: HomeActions, creating: Set<String>, folds: Folds, side: SideList?) {
     val creatingSession = card.host.id in creating
-    item(key = "host-${card.host.id}") { HostHeader(card, actions, creatingSession) }
+    item(key = "host-${card.host.id}") { HostHeader(card, actions, creatingSession, compact = side != null) }
     if (card.link == Link.Connecting) {
-        item(key = "host-${card.host.id}-loading") { SessionsPlaceholder(animated(folds)) }
+        item(key = "host-${card.host.id}-loading") { SessionsPlaceholder(animated(folds), cards = side == null) }
     }
     if (card.link is Link.Online && card.sessions.isEmpty()) {
         item(key = "host-${card.host.id}-empty") {
@@ -200,6 +305,7 @@ private fun LazyListScope.host(card: HostCard, actions: HomeActions, creating: S
                 canMoveDown = i < card.sessions.lastIndex,
                 creatingTab = session.key in creating,
                 folds,
+                side,
                 animated(folds),
             )
         }
@@ -211,7 +317,7 @@ private fun LazyListScope.host(card: HostCard, actions: HomeActions, creating: S
  * name and two of its tabs, so nothing moves when the sessions arrive.
  */
 @Composable
-private fun SessionsPlaceholder(modifier: Modifier = Modifier) {
+private fun SessionsPlaceholder(modifier: Modifier = Modifier, cards: Boolean = true) {
     val c = Rax.colors
     val pulse by rememberInfiniteTransition(label = "placeholder").animateFloat(
         initialValue = 1f,
@@ -228,10 +334,10 @@ private fun SessionsPlaceholder(modifier: Modifier = Modifier) {
         }
         Column(
             Modifier
-                .padding(horizontal = Metrics.screenPadding)
+                .padding(horizontal = if (cards) Metrics.screenPadding else 4.dp)
                 .fillMaxWidth()
                 .clip(Metrics.groupShape)
-                .background(c.card),
+                .background(if (cards) c.card else Color.Transparent),
         ) {
             listOf(92.dp to 148.dp, 124.dp to 104.dp).forEach { (title, detail) ->
                 RowBase(onClick = null) {
@@ -246,17 +352,18 @@ private fun SessionsPlaceholder(modifier: Modifier = Modifier) {
     }
 }
 
+/** A host's name, its connection and its menu. [compact] is for the list next to an open tab. */
 @Composable
-private fun HostHeader(card: HostCard, actions: HomeActions, creating: Boolean) {
+private fun HostHeader(card: HostCard, actions: HomeActions, creating: Boolean, compact: Boolean) {
     val c = Rax.colors
     var menu by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 28.dp, bottom = 4.dp)) {
+    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = if (compact) 16.dp else 28.dp, bottom = if (compact) 0.dp else 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             LinkMark(card.link)
             Text(
                 card.host.name,
                 Modifier.weight(1f).semantics { heading() },
-                style = RaxType.title,
+                style = if (compact) RaxType.headline else RaxType.title,
                 color = c.text,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -372,10 +479,11 @@ private fun SessionGroupView(
     canMoveDown: Boolean,
     creatingTab: Boolean,
     folds: Folds,
+    side: SideList?,
     modifier: Modifier = Modifier,
 ) {
     val c = Rax.colors
-    var open by rememberSaveable(session.id) { mutableStateOf(true) }
+    val open = session.key !in folds.folded
     val fold = updateTransition(open, label = "fold")
     if (fold.currentState != fold.targetState) {
         DisposableEffect(folds) {
@@ -396,7 +504,7 @@ private fun SessionGroupView(
                         onClickLabel = stringResource(if (open) R.string.collapse else R.string.expand),
                         onLongClickLabel = stringResource(R.string.session_actions),
                         onLongClick = { menu = true },
-                    ) { open = !open }
+                    ) { folds.toggle(session) }
                     .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -461,13 +569,22 @@ private fun SessionGroupView(
                 )
             }
         }
-        fold.AnimatedVisibility(
-            visible = { it },
-            enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
-            exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
-        ) {
-            Group(Modifier.animateContentSize(), dividerInset = 64.dp) {
-                session.tabs.forEach { tab -> row { TabRowView(tab, actions.openTab, showSession = false) } }
+        val enter = expandVertically(expandFrom = Alignment.Top) + fadeIn()
+        val exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut()
+        if (side == null) {
+            fold.AnimatedVisibility(visible = { it }, enter = enter, exit = exit) {
+                Group(Modifier.animateContentSize(), dividerInset = 64.dp) {
+                    session.tabs.forEach { tab -> row { TabRowView(tab, actions.openTab, showSession = false) } }
+                }
+            }
+        } else {
+            Column(Modifier.animateContentSize()) {
+                session.tabs.forEach { tab ->
+                    // The open tab's row stays while its session is folded, so the tab's actions stay in reach.
+                    AnimatedVisibility(open || side.shows(tab), enter = enter, exit = exit) {
+                        SideTab(tab, side, actions.openTab, showSession = false)
+                    }
+                }
             }
         }
     }
@@ -526,6 +643,81 @@ private fun TabRowView(tab: TabRow, onOpen: (TabRow) -> Unit, showSession: Boole
                 )
             }
         }
+        // While the tab's program works, the dots take the chevron's place.
         RaxIcon(R.drawable.ic_chevron_right, null, tint = c.textTertiary, size = 20.dp)
+    }
+}
+
+/** The line above rows of the list next to an open tab. */
+@Composable
+private fun SideHeader(text: String) {
+    Text(
+        text,
+        Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 8.dp),
+        style = RaxType.subhead,
+        color = Rax.colors.textSecondary,
+    )
+}
+
+/**
+ * One tab in the list next to an open tab: its title and what it runs on one line, and under it what it waits for.
+ * The open tab's row has a plate and the tab's actions.
+ */
+@Composable
+private fun SideTab(tab: TabRow, side: SideList, onOpen: (TabRow) -> Unit, showSession: Boolean) {
+    val c = Rax.colors
+    val selected = side.shows(tab)
+    Row(
+        Modifier
+            .padding(horizontal = 8.dp)
+            .fillMaxWidth()
+            .heightIn(min = Metrics.touch)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) c.control else Color.Transparent)
+            .selectable(selected = selected, role = Role.Tab) { onOpen(tab) }
+            .padding(start = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ProgramGlyph(tab.tile, behind = tab.behind, height = 28.dp)
+        Column(Modifier.weight(1f).padding(start = 12.dp, top = 8.dp, bottom = 8.dp)) {
+            TitleLine(tab.title, if (showSession) tab.sessionName else tab.runs)
+            if (tab.waiting && tab.detail != null) {
+                Text(tab.detail, style = RaxType.footnoteStrong, color = c.warning, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Box(Modifier.widthIn(min = 12.dp), contentAlignment = Alignment.Center) {
+            when {
+                !selected -> Unit
+                // While a split or a new tab waits for Rex, a spinner takes the place of the actions.
+                side.working -> Box(Modifier.size(Metrics.touch), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(20.dp), color = c.textSecondary, strokeWidth = 2.dp)
+                }
+                else -> IconAction(R.drawable.ic_more_horiz, stringResource(R.string.terminal_actions), side.onActions, tint = c.textSecondary)
+            }
+        }
+    }
+}
+
+/** [title], and after it [detail] in what is left of the line. The title takes at most 70% of a line that has both. */
+@Composable
+private fun TitleLine(title: String, detail: String?) {
+    val c = Rax.colors
+    Layout(
+        content = {
+            Text(title, style = RaxType.bodyStrong, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (detail != null) Text(detail, style = RaxType.footnote, color = c.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        },
+    ) { measurables, constraints ->
+        val gap = 8.dp.roundToPx()
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val detailMeasurable = measurables.getOrNull(1)
+        val titleMax = if (detailMeasurable == null) loose.maxWidth else (loose.maxWidth * 0.7f).toInt()
+        val titlePlaceable = measurables[0].measure(loose.copy(maxWidth = titleMax))
+        val detailPlaceable = detailMeasurable?.measure(loose.copy(maxWidth = (loose.maxWidth - titlePlaceable.width - gap).coerceAtLeast(0)))
+        val baseline = titlePlaceable[FirstBaseline]
+        layout(constraints.maxWidth, titlePlaceable.height) {
+            titlePlaceable.placeRelative(0, 0)
+            detailPlaceable?.placeRelative(titlePlaceable.width + gap, baseline - detailPlaceable[FirstBaseline])
+        }
     }
 }

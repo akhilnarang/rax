@@ -73,6 +73,8 @@ data class TabRow(
     val title: String,
     /** The second line: what waits, or the program and where it runs. */
     val detail: String?,
+    /** The program and where it runs, also while it waits. */
+    val runs: String?,
     /** The tile of the row's pane. */
     val tile: PaneTile,
     /** The tiles of the tab's other panes, in the tab's order. */

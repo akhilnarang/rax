@@ -11,16 +11,13 @@ import de.uditkaro.rax.R
 import de.uditkaro.rax.connection.LiveHost
 import de.uditkaro.rax.graph
 import de.uditkaro.rax.rex.HostState
-import de.uditkaro.rax.rex.PaneInput
+import de.uditkaro.rax.rex.LayoutNode
 import de.uditkaro.rax.rex.PaneTheme
-import de.uditkaro.rax.rex.RexClient
 import de.uditkaro.rax.rex.RexException
 import de.uditkaro.rax.rex.RexHost
-import de.uditkaro.rax.rex.TerminalStream
 import de.uditkaro.rax.rex.WindowView
 import de.uditkaro.rax.rex.upload
 import de.uditkaro.rax.ui.home.Link
-import de.uditkaro.rax.ui.home.Need
 import de.uditkaro.rax.ui.home.TabRow
 import de.uditkaro.rax.ui.home.appName
 import de.uditkaro.rax.ui.home.hostLink
@@ -29,7 +26,6 @@ import de.uditkaro.rax.ui.home.tabPane
 import de.uditkaro.rax.ui.home.tabRow
 import de.uditkaro.rax.ui.home.waitingPane
 import de.uditkaro.rax.ui.showActionFailed
-import io.github.xchacha20_poly1305.libghostty.GhosttyTerminalSession
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -37,26 +33,22 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.job
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
-/** What the stream of the shown pane is doing. Failed means the stream ended without a screen to show. */
+/** What a pane's stream is doing. Failed means the stream ended without a screen to show. */
 enum class PaneStatus { Opening, Live, Reconnecting, Failed, Closed, Unavailable }
 
 /** What the user can do about a [PaneView.Failed]. */
@@ -79,6 +71,9 @@ sealed interface PaneView {
 
     /** The screen shows the pane, or its last screen while it reconnects, and not a message over it. */
     val takesInput: Boolean get() = this == Live || this == Reconnecting
+
+    /** The screen shows a message with what the user can do, over the last screen if there is one. */
+    val isMessage: Boolean get() = this is Failed || this == ElsewhereOwned || this == Closed || this == Unavailable
 }
 
 data class PaneTarget(val windowId: String, val blockId: String)
@@ -106,9 +101,8 @@ data class PaneChip(val id: String, val name: String, val label: String?, val wa
 }
 
 /**
- * Sends the pane's stream to the terminal emulator and the user's keys to Rex. When the terminal
- * is visible, Rax owns the pane and sets its size. When it's hidden, Rax releases the pane, and the
- * desktop sets the size again.
+ * What one terminal screen shows of a session: a tab, the pane of it that gets the keys, and the panes that are
+ * open. A phone has one pane open at a time. A [wide] screen has every pane of the tab open at once.
  */
 class TerminalViewModel(
     app: Application,
@@ -116,22 +110,15 @@ class TerminalViewModel(
     val sessionId: String,
     windowId: String,
     blockId: String?,
+    private var wide: Boolean = false,
 ) : AndroidViewModel(app) {
 
     private val graph = app.graph
     val live: LiveHost? = graph.connections.get(hostId)
 
+    /** The shown tab, and the pane of it that gets the keys. */
     private val _target = MutableStateFlow<PaneTarget?>(null)
     val target: StateFlow<PaneTarget?> = _target.asStateFlow()
-
-    private val _session = MutableStateFlow<GhosttyTerminalSession?>(null)
-    val session: StateFlow<GhosttyTerminalSession?> = _session.asStateFlow()
-
-    private val _status = MutableStateFlow(PaneStatus.Opening)
-    val status: StateFlow<PaneStatus> = _status.asStateFlow()
-
-    /** Another device took the shown pane. Main thread only; Use here or another pane ends it. */
-    private val elsewhere = MutableStateFlow(false)
 
     val host: StateFlow<HostState?> = (live?.rex?.state ?: flowOf(null))
         .stateIn(viewModelScope, SharingStarted.Eagerly, live?.rex?.state?.value)
@@ -147,67 +134,55 @@ class TerminalViewModel(
         live?.let { hostLink(app.resources, it.host, st, access) }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    private val loaded = MutableStateFlow(0L)
-    private val stalled = MutableStateFlow(false)
+    /** The panes that are open, by block ID, in the tab's order. Changed on the main thread only. */
+    private val _panes = MutableStateFlow<Map<String, OpenPane>>(emptyMap())
+    val panes: StateFlow<Map<String, OpenPane>> = _panes.asStateFlow()
 
-    /** When the stream last moved forward, on the [SystemClock.elapsedRealtime] clock. */
-    @Volatile private var lastProgress = SystemClock.elapsedRealtime()
+    /** Where the panes of the shown tab go on a wide screen. Null while no tab shows. */
+    val tabPanes: StateFlow<TabPanes?> = combine(host, _target) { st, target -> tabPanesOf(st, target) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    val view: StateFlow<PaneView> = combine(combine(_status, elsewhere) { s, e -> s to e }, _session, link, loaded, stalled) {
-            (status, takenElsewhere), session, link, bytes, stalled ->
-        paneView(status, takenElsewhere, session != null, link, bytes, stalled)
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, PaneView.Loading(connecting = false, bytes = 0))
+    private val ownership: PaneOwnership? = live?.let {
+        PaneOwnership(
+            graph.scope,
+            it.rex,
+            sessionId,
+            onTaken = { pane -> _panes.value[pane]?.takenElsewhere() },
+            onLost = { pane -> _panes.value[pane]?.takeIfLive() },
+        )
+    }
 
-    /** The stream is read, and emulators are made and fed, on this one thread, in stream order. */
-    @OptIn(ExperimentalCoroutinesApi::class)
-    private val terminalThread = Dispatchers.Default.limitedParallelism(1)
+    private val idleStalled = MutableStateFlow(false)
 
-    private var streamJob: Job? = null
-    private var input: PaneInput? = null
+    /** What the terminal area shows while no pane is open: the tab's layout has not arrived, or the host is gone. */
+    val idleView: StateFlow<PaneView> = combine(link, idleStalled) { link, stalled ->
+        paneView(app.resources, if (live == null) PaneStatus.Unavailable else PaneStatus.Opening, false, false, link, 0, stalled)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, if (live == null) PaneView.Unavailable else PaneView.Loading(connecting = false, bytes = 0))
+
     @Volatile private var theme: PaneTheme? = null
     private var visible = true
     /** Stands for this screen in the alerts. */
     private val screenToken = Any()
 
-    /** Ends the stream once the screen has been out of sight for [HIDDEN_STREAM_MS]. */
-    private var pauseJob: Job? = null
-    /** The stream ended because the screen was out of sight, so it starts again when the screen shows. */
-    private var paused = false
-
-    private class Grid(val columns: Int, val rows: Int, val cellWidth: Int, val cellHeight: Int)
-
-    /**
-     * Output that arrived before this moment, on the [System.nanoTime] clock, is already in the screen Rex drew for
-     * the emulator. Read and written on [terminalThread].
-     */
-    private var drawnUntil = Long.MIN_VALUE
-
-    // Ownership, changed on the main thread only: the pane this phone should size now, the pane Rex
-    // last confirmed as this phone's, the view revision at that moment, and the client that owns it.
-    private var wanted: String? = null
-    private var owned: String? = null
-    private var ownedSince = -1L
-    private var ownedBy: String? = null
-    private var syncing = false
-
     init {
         val initial = blockId ?: paneOfTab(host.value, windowId)
-        if (live == null) {
-            _status.value = PaneStatus.Unavailable
-        } else if (initial != null) {
+        if (live != null && initial != null) {
             show(PaneTarget(windowId, initial))
-        } else {
+        } else if (live != null) {
             // The tab's layout has not arrived yet; open its first pane once it does.
             viewModelScope.launch {
-                live.rex.state.collect { st ->
-                    if (_target.value != null) return@collect
-                    paneOfTab(st, windowId)?.let { show(PaneTarget(windowId, it)) }
+                val stall = launch {
+                    var since = SystemClock.elapsedRealtime()
+                    watchStall(flowOf(PaneStatus.Opening), link, idleStalled, lastProgress = { since }, onOnline = { since = SystemClock.elapsedRealtime() })
                 }
+                val st = live.rex.state.first { _target.value != null || paneOfTab(it, windowId) != null }
+                stall.cancel()
+                if (_target.value == null) paneOfTab(st, windowId)?.let { show(PaneTarget(windowId, it)) }
             }
         }
         viewModelScope.launch {
             // A pane that closes under us moves to another pane of the tab, or another tab.
-            combine(host, _status) { st, status -> st to status }.collect { (st, status) ->
+            combine(host, shownStatus()) { st, status -> st to status }.collect { (st, status) ->
                 if (status != PaneStatus.Closed || st == null) return@collect
                 val view = st.session(sessionId)?.view ?: return@collect
                 val current = _target.value ?: return@collect
@@ -220,76 +195,15 @@ class TerminalViewModel(
                 show(PaneTarget(window.id!!, next))
             }
         }
-        viewModelScope.launch {
-            val rex = live?.rex ?: return@launch
-            host.collect { st ->
-                val pane = owned ?: return@collect
-                val clientId = rex.connectedClientId() ?: return@collect
-                if (clientId != ownedBy) {
-                    // A new client owns nothing: Rex passed this phone's panes on when the old one left.
-                    owned = null
-                    ownedSince = -1
-                    ownedBy = null
-                    if (visible && _target.value?.blockId == pane && _status.value == PaneStatus.Live && !elsewhere.value) want(pane)
-                    return@collect
-                }
-                // Another device took the pane this phone sized: stop sizing it and say so.
-                val view = st?.session(sessionId)?.view ?: return@collect
-                if (view.revision <= ownedSince) return@collect
-                val owner = view.tabs.flatMap { it.blocks }.firstOrNull { it.id == pane }?.owner
-                if (owner != null && owner != clientId) {
-                    owned = null
-                    ownedBy = null
-                    wanted = null
-                    if (_target.value?.blockId == pane) elsewhere.value = true
-                }
-            }
-        }
-        viewModelScope.launch {
-            // Time spent waiting for the computer does not count against the stream.
-            val online = link.map { it is Link.Online }.distinctUntilChanged().onEach { if (it) lastProgress = SystemClock.elapsedRealtime() }
-            combine(_status, online) { status, isOnline -> isOnline && (status == PaneStatus.Opening || status == PaneStatus.Reconnecting) }
-                .distinctUntilChanged()
-                .collectLatest { waiting ->
-                    if (!waiting) {
-                        stalled.value = false
-                        return@collectLatest
-                    }
-                    while (true) {
-                        val left = lastProgress + STALL_MS - SystemClock.elapsedRealtime()
-                        stalled.value = left <= 0
-                        // Once stalled, look again each second, so the pane comes back as soon as anything arrives.
-                        delay(if (left > 0) left else 1_000)
-                    }
-                }
-        }
+        viewModelScope.launch { host.collect { ownership?.onHost(it) } }
+        // A wide screen follows the tab's layout as panes come and go.
+        viewModelScope.launch { tabPanes.collect { syncPanes() } }
     }
 
-    private fun paneView(status: PaneStatus, takenElsewhere: Boolean, hasScreen: Boolean, link: Link?, bytes: Long, stalled: Boolean): PaneView {
-        val r = getApplication<Application>().resources
-        return when {
-            status == PaneStatus.Unavailable -> PaneView.Unavailable
-            status == PaneStatus.Closed -> PaneView.Closed
-            takenElsewhere -> PaneView.ElsewhereOwned
-            else -> when (link) {
-                is Link.Offline -> PaneView.Failed(link.message, PaneAction.Retry.takeIf { link.retryable })
-                is Link.Blocked -> when (link.need) {
-                    Need.TailscaleSignIn -> PaneView.Failed(r.getString(R.string.link_needs_tailnet), PaneAction.SignIn)
-                    Need.LocalNetwork -> PaneView.Failed(r.getString(R.string.link_needs_local_network), PaneAction.AllowLocalNetwork)
-                    Need.HostKey -> PaneView.Failed(r.getString(R.string.link_needs_host_key), null)
-                    Need.JumpHostKey -> PaneView.Failed(r.getString(R.string.link_needs_jump_host_key), null)
-                }
-                null, Link.Connecting -> if (hasScreen) PaneView.Reconnecting else PaneView.Loading(connecting = true, bytes = 0)
-                is Link.Online -> when {
-                    status == PaneStatus.Live && hasScreen -> PaneView.Live
-                    status == PaneStatus.Failed -> PaneView.Failed(r.getString(R.string.terminal_failed), PaneAction.Retry)
-                    stalled -> PaneView.Failed(r.getString(if (hasScreen) R.string.terminal_lost else R.string.terminal_failed), PaneAction.Retry)
-                    hasScreen -> PaneView.Reconnecting
-                    else -> PaneView.Loading(connecting = false, bytes = bytes)
-                }
-            }
-        }
-    }
+    /** The status of the pane that gets the keys, or null while it is not open. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun shownStatus(): Flow<PaneStatus?> =
+        combine(_panes, _target) { panes, target -> panes[target?.blockId] }.distinctUntilChanged().flatMapLatest { it?.status ?: flowOf(null) }
 
     private fun headerOf(st: HostState?, target: PaneTarget?): PaneHeader {
         val session = st?.session(sessionId)
@@ -334,165 +248,76 @@ class TerminalViewModel(
     private fun paneOfTab(st: HostState?, windowId: String): String? =
         window(st, windowId)?.let { tabPane(it, st?.blocks.orEmpty()) }
 
-    fun show(target: PaneTarget, restart: Boolean = false) {
-        val rex = live?.rex ?: return
-        if (!restart && _target.value == target && streamJob?.isActive == true) return
-        val samePane = _target.value?.blockId == target.blockId
-        // Opening the same pane again keeps it this phone's, so its size does not go to the desktop and back.
-        if (!samePane) {
-            want(null)
-            elsewhere.value = false
-        }
-        streamJob?.cancel()
-        val oldInput = input
-        oldInput?.close()
-        val old = _session.value
-        if (old != null && !samePane) {
-            // Another pane's screen must not show while this one loads.
-            _session.value = null
-            old.close()
-        }
-        _target.value = target
-        reportOnScreen()
-        _status.value = PaneStatus.Opening
-        loaded.value = 0
-        stalled.value = false
-        lastProgress = SystemClock.elapsedRealtime()
-        // Keys still going out to this pane, such as the rest of a paste, go before new ones.
-        val paneInput = PaneInput(rex, sessionId, target.blockId, viewModelScope, before = oldInput.takeIf { samePane }, onDropped = ::inputDropped)
-        input = paneInput
-        theme?.let(paneInput::setTheme)
-        // Keys typed on the last screen while the stream comes back go out on the new connection.
-        if (samePane) old?.transport = transport(target, paneInput)
-        streamJob = viewModelScope.launch(terminalThread) {
-            TerminalStream(rex, sessionId, target.blockId).events().collect { e -> onStreamEvent(e, target, paneInput) }
-        }
-    }
-
-    private suspend fun onStreamEvent(e: TerminalStream.Event, target: PaneTarget, paneInput: PaneInput) {
-        if (e !is TerminalStream.Event.Interrupted && e !is TerminalStream.Event.Closed) {
-            lastProgress = SystemClock.elapsedRealtime()
-        }
-        when (e) {
-            is TerminalStream.Event.Loading -> loaded.value = e.bytes
-            is TerminalStream.Event.Started -> start(e.snapshot, target, paneInput)
-            is TerminalStream.Event.Output -> if (e.receivedAt >= drawnUntil) feed(e.bytes)
-            is TerminalStream.Event.Resize, is TerminalStream.Event.Exited -> Unit
-            TerminalStream.Event.Interrupted -> {
-                // A stream that drops after a quiet time gets the whole stall time to come back.
-                if (_status.value == PaneStatus.Live) lastProgress = SystemClock.elapsedRealtime()
-                _status.value = PaneStatus.Reconnecting
-            }
-            TerminalStream.Event.Resumed -> if (_status.value == PaneStatus.Reconnecting) {
-                _status.value = PaneStatus.Live
-                // The screen may have released the pane while the stream was down.
-                viewModelScope.launch(Dispatchers.Main) {
-                    if (visible && _target.value == target && !elsewhere.value) want(target.blockId)
-                }
-            }
-            TerminalStream.Event.Closed -> _status.value = PaneStatus.Closed
-        }
-    }
-
-    private suspend fun start(snapshot: ByteArray?, target: PaneTarget, paneInput: PaneInput) {
-        val restored = snapshot?.let { GhosttyTerminalSession.restore(it, options()) }
-        if (snapshot != null && restored == null) {
-            Log.w(TAG, "snapshot did not restore, ${snapshot.size} bytes; redrawing from the screen")
-        }
-        drawnUntil = Long.MIN_VALUE
-        val session = restored ?: redrawn(target) ?: run {
-            // Without Rex's screen the pane would stay blank until the program draws again.
-            _status.value = PaneStatus.Failed
-            currentCoroutineContext().job.cancel()
-            return
-        }
-        var swapped = false
-        try {
-            // Rewrapping a long scrollback to the phone's grid takes a while; doing it here, before the
-            // screen shows, keeps it off the main thread.
-            grid?.let { session.resize(it.columns, it.rows, it.cellWidth, it.cellHeight) }
-            session.transport = transport(target, paneInput)
-            // A new data connection can come from a new client, which starts with Rex's colours.
-            theme?.let(paneInput::setTheme)
-            withContext(Dispatchers.Main) {
-                val old = _session.value
-                _session.value = session
-                old?.close()
-                swapped = true
-            }
-        } catch (c: CancellationException) {
-            // Another pane was picked before this one could show.
-            if (!swapped) session.close()
-            throw c
-        }
-        loaded.value = 0
-        _status.value = PaneStatus.Live
+    /**
+     * The layout of [target]'s tab. The pane that gets the keys shows alone while the tab does not list it, as for
+     * a pane that was made a moment ago.
+     */
+    private fun tabPanesOf(st: HostState?, target: PaneTarget?): TabPanes? {
+        target ?: return null
+        return window(st, target.windowId)?.takeIf { w -> w.allBlocks.any { it.id == target.blockId } }?.let(::tabPanes)
+            ?: TabPanes(listOf(TabPanes.Layer(LayoutNode(blockId = target.blockId), null)))
     }
 
     /**
-     * An emulator with the screen Rex draws as escape sequences, for a snapshot this build cannot read. It starts at
-     * the pane's size on Rex, so rows and the cursor land where Rex has them. Null if Rex cannot send the screen.
+     * Shows [target]'s tab, and gives its pane the keys. A pane that is open already keeps its screen, and its
+     * stream opens again if it has ended, or in any case with [restart].
      */
-    private suspend fun redrawn(target: PaneTarget): GhosttyTerminalSession? {
-        val rex = live?.rex ?: return null
-        var screen: ScreenDump? = null
-        for (attempt in 1..REDRAW_TRIES) {
-            screen = try {
-                readScreenDump(
-                    call = { method, args -> rex.client.callBlock(sessionId, target.blockId, method, args) },
-                    onProgress = { lastProgress = SystemClock.elapsedRealtime() },
-                ) ?: return null
-            } catch (e: RexException) {
-                // The connection dropped, or a new one has not attached the session yet.
-                rex.state.first { it.canCall(sessionId) }
-                continue
-            }
-            break
-        }
-        if (screen == null) return null
-        val session = GhosttyTerminalSession(options(screen.columns, screen.rows))
-        screen.parts.forEach { session.feedOutput(it) }
-        drawnUntil = screen.drawnAt
-        return session
+    fun show(target: PaneTarget, restart: Boolean = false) {
+        if (live == null) return
+        _target.value = target
+        syncPanes()
+        _panes.value[_target.value?.blockId]?.start(restart)
     }
 
-    private fun feed(bytes: ByteArray) {
-        _session.value?.feedOutput(bytes)
+    /** Whether the screen shows every pane of the tab at once, as a wide one does, or one pane at a time. */
+    fun setWide(wide: Boolean) {
+        if (this.wide == wide) return
+        this.wide = wide
+        syncPanes()
+    }
+
+    /** Gives the keys to [blockId], a pane that is open. */
+    fun focus(blockId: String) {
+        val target = _target.value ?: return
+        if (target.blockId != blockId && blockId in _panes.value) _target.value = target.copy(blockId = blockId)
+    }
+
+    /** Opens the panes the screen shows now and closes the others. A pane that leaves must not show while another loads. */
+    private fun syncPanes() {
+        val live = live ?: return
+        val ownership = ownership ?: return
+        val target = _target.value ?: return
+        val ids = if (wide) tabPanesOf(host.value, target)!!.ids else listOf(target.blockId)
+        // The tab's layout can leave out the pane that gets the keys, as while another pane is zoomed. The keys
+        // then go to a pane that shows.
+        if (target.blockId !in ids) {
+            _target.value = target.copy(blockId = window(host.value, target.windowId)?.primaryBlockId?.takeIf { it in ids } ?: ids.first())
+        }
+        val open = _panes.value
+        if (open.keys.toList() == ids) return
+        open.filterKeys { it !in ids }.values.forEach { it.close() }
+        _panes.value = ids.associateWith { id ->
+            open[id] ?: OpenPane(
+                app = getApplication(),
+                rex = live.rex,
+                sessionId = sessionId,
+                blockId = id,
+                screenScope = viewModelScope,
+                link = link,
+                ownership = ownership,
+                visible = visible,
+                theme = theme,
+                // Every pane a phone shows has the size of the one before it. On a wide screen each pane has its own.
+                startGrid = { grid.takeIf { !wide } },
+                onGrid = { if (!wide) grid = it },
+            )
+        }
+        reportOnScreen()
     }
 
     fun setTheme(theme: PaneTheme) {
         this.theme = theme
-        input?.setTheme(theme)
-    }
-
-    // Rex's own terminal answers the program's queries and sends it the reports it asks for, so the
-    // emulator here only passes on what the user types.
-    private fun options(columns: Int = 80, rows: Int = 24) = GhosttyTerminalSession.Options(
-        columns = columns,
-        rows = rows,
-        reportedVersion = "Rax",
-        terminfoName = "xterm-256color",
-        repliesToProgram = false,
-    )
-
-    private fun transport(target: PaneTarget, paneInput: PaneInput) = object : GhosttyTerminalSession.Transport {
-        // Under a message the last screen still scrolls, and a tap or scroll there must not reach a program that
-        // reads the mouse.
-        override fun sendInput(data: ByteArray) {
-            if (view.value.takesInput) paneInput.send(data)
-        }
-
-        override fun sendResize(columns: Int, rows: Int, widthPixels: Int, heightPixels: Int) {
-            val cellWidth = widthPixels / columns.coerceAtLeast(1)
-            val cellHeight = heightPixels / rows.coerceAtLeast(1)
-            grid = Grid(columns, rows, cellWidth, cellHeight)
-            paneInput.resize(columns, rows, cellWidth, cellHeight)
-            viewModelScope.launch(Dispatchers.Main) {
-                if (visible && _target.value == target && !elsewhere.value) want(target.blockId)
-            }
-        }
-
-        override fun close() = Unit
+        _panes.value.values.forEach { it.setTheme(theme) }
     }
 
     private val _working = MutableStateFlow(false)
@@ -595,162 +420,45 @@ class TerminalViewModel(
         Toast.makeText(getApplication(), message, Toast.LENGTH_SHORT).show()
     }
 
-    private fun inputDropped() {
-        viewModelScope.launch(Dispatchers.Main) {
-            Toast.makeText(getApplication(), R.string.terminal_input_dropped, Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    /** Reconnects to the computer if needed and opens the pane's stream again. */
+    /** Reconnects to the computer if needed and opens again the streams that are not live. */
     fun retry() {
         val l = live ?: return
         graph.retry(l.host)
-        val target = _target.value ?: return
-        if (_status.value != PaneStatus.Live) show(target, restart = true)
-    }
-
-    /** Asks for the pane back from the device that took it. */
-    fun useHere() {
-        val target = _target.value ?: return
-        elsewhere.value = false
-        want(target.blockId)
+        _panes.value.values.forEach { it.retry() }
     }
 
     fun onVisible() {
         visible = true
         reportOnScreen()
-        pauseJob?.cancel()
-        pauseJob = null
-        val target = _target.value ?: return
-        if (paused) {
-            paused = false
-            show(target, restart = true)
-            return
-        }
-        if (_status.value == PaneStatus.Live && !elsewhere.value) want(target.blockId)
+        _panes.value.values.forEach { it.onVisible() }
     }
 
     fun onHidden() {
         visible = false
         reportOnScreen()
-        want(null)
-        // Output that nobody sees costs data and battery. Alerts need only the control connection.
-        pauseJob?.cancel()
-        pauseJob = viewModelScope.launch {
-            delay(HIDDEN_STREAM_MS)
-            if (streamJob?.isActive == true) {
-                streamJob?.cancel()
-                paused = true
-            }
-        }
+        _panes.value.values.forEach { it.onHidden() }
     }
 
-    /**
-     * Sets the pane this phone should own and brings Rex in line. The work runs in the app's scope,
-     * so a release still goes out after this screen is gone.
-     */
-    private fun want(blockId: String?) {
-        wanted = blockId
-        if (syncing) return
-        syncing = true
-        graph.scope.launch(Dispatchers.Main) {
-            try {
-                syncOwnership()
-            } finally {
-                syncing = false
-            }
-        }
-    }
-
-    private suspend fun syncOwnership() {
-        val rex = live?.rex ?: return
-        // A pane whose take may have reached Rex, though its answer was lost.
-        var unsure: String? = null
-        while (wanted != owned || unsure != null) {
-            // While the connection is down, or a new one has not attached the session yet, wait for it:
-            // when it resumes, Rex gives this phone back the panes it owned, so a release that could
-            // not go out must still be sent.
-            withTimeoutOrNull(RESUME_WINDOW_MS) { rex.state.first { it.canCall(sessionId) } } ?: return
-            val want = wanted
-            val have = owned
-            val release = have?.takeIf { it != want } ?: unsure?.takeIf { it != want }
-            if (release != null) {
-                val failure = runCatching { rex.release(sessionId, release) }.exceptionOrNull()
-                if (failure?.lostReply() == true) {
-                    delay(RETRY_MS)
-                    continue
-                }
-                // Done, or refused by Rex, which a second try does not change.
-                if (release == have) {
-                    owned = null
-                    ownedBy = null
-                }
-                if (release == unsure) unsure = null
-            } else if (want != null && have == null) {
-                val revision = rex.state.value.session(sessionId)?.view?.revision ?: -1
-                val clientId = rex.connectedClientId()
-                val failure = runCatching { rex.take(sessionId, want) }.exceptionOrNull()
-                if (failure?.lostReply() == true) {
-                    // Taking a pane this client already owns changes nothing, so the take goes out again.
-                    unsure = want
-                    delay(RETRY_MS)
-                    continue
-                }
-                unsure = null
-                if (failure != null) return
-                owned = want
-                ownedSince = revision
-                ownedBy = clientId
-            } else {
-                unsure = null
-            }
-        }
-    }
-
-    private fun Throwable.lostReply() = this is RexException && replyLost
-
-    private fun RexHost.connectedClientId(): String? = (client.state.value as? RexClient.State.Connected)?.welcome?.clientId
-
-    /** Tells the alerts which pane the user looks at, so they can notify about the others. Main thread only. */
+    /** Tells the alerts which panes the user looks at, so they can notify about the others. Main thread only. */
     private fun reportOnScreen() {
-        val pane = _target.value?.blockId?.takeIf { visible }
-        if (pane != null) graph.paneOnScreen(screenToken, hostId, pane) else graph.paneOffScreen(screenToken)
+        val shown = _panes.value.keys.takeIf { visible && it.isNotEmpty() }
+        if (shown != null) graph.panesOnScreen(screenToken, hostId, shown) else graph.panesOffScreen(screenToken)
     }
 
     override fun onCleared() {
         visible = false
         reportOnScreen()
-        want(null)
-        streamJob?.cancel()
-        input?.close()
-        val session = _session.value
-        _session.value = null
-        session?.close()
+        _panes.value.values.forEach { it.close() }
     }
 
     private companion object {
         const val TAG = "TerminalViewModel"
 
         /**
-         * The grid a terminal last sent to Rex, so the next emulator can start at that size, also on the first pane
-         * a screen opens.
+         * The grid a phone's terminal last sent to Rex, so the next emulator can start at that size, also on the
+         * first pane a screen opens.
          */
-        @Volatile var grid: Grid? = null
-
-        /** A little longer than Rex keeps a dropped client. */
-        const val RESUME_WINDOW_MS = 90_000L
-
-        /** How long to wait before an ownership change whose answer was lost goes out again. */
-        const val RETRY_MS = 1_000L
-
-        /** How often Rax reads a pane's screen again when the reads fail in a way that can pass. */
-        const val REDRAW_TRIES = 3
-
-        /** How long a pane may load or reconnect with nothing arriving before Rax calls it failed. */
-        const val STALL_MS = 20_000L
-
-        /** How long the stream of a screen that is out of sight stays open, like the control connection's grace period. */
-        const val HIDDEN_STREAM_MS = 30_000L
+        @Volatile var grid: PaneSize? = null
     }
 }
 

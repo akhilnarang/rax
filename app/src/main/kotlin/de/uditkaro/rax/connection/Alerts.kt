@@ -43,8 +43,8 @@ class Alerts(
     /** Notifications shown for waiting programs, by host ID, so they can be withdrawn. */
     private val shown = HashMap<String, MutableSet<String>>()
 
-    /** The pane on screen, as host ID and block ID. */
-    private var onScreen: Pair<String, String>? = null
+    /** The panes on screen, as their host's ID and their block IDs. */
+    private var onScreen: Pair<String, Set<String>>? = null
 
     /** The screen that shows [onScreen]. */
     private var onScreenOwner: Any? = null
@@ -85,17 +85,17 @@ class Alerts(
         }
     }
 
-    /** [screen] shows this pane, the one the user is looking at. Call on the main thread. */
-    fun paneOnScreen(screen: Any, hostId: String, blockId: String) {
+    /** [screen] shows these panes of one host, the ones the user is looking at. Call on the main thread. */
+    fun panesOnScreen(screen: Any, hostId: String, blockIds: Set<String>) {
         onScreenOwner = screen
-        onScreen = hostId to blockId
+        onScreen = hostId to blockIds
     }
 
     /**
-     * [screen] shows no pane any more. A screen can leave after the next one has shown its pane, and then that
-     * pane stays the one on screen. Call on the main thread.
+     * [screen] shows no pane any more. A screen can leave after the next one has shown its panes, and then those
+     * stay the ones on screen. Call on the main thread.
      */
-    fun paneOffScreen(screen: Any) {
+    fun panesOffScreen(screen: Any) {
         if (onScreenOwner !== screen) return
         onScreenOwner = null
         onScreen = null
@@ -218,12 +218,12 @@ class Alerts(
 
     companion object {
         /**
-         * Whether an alert for [pane] is posted now, or held back because the user sees it in Rax:
-         * Home lists the panes that wait, and the pane on screen shows its own state. Panes are host
-         * ID and block ID.
+         * Whether an alert for [pane], a host ID and a block ID, is posted now, or held back because the
+         * user sees it in Rax: Home lists the panes that wait, and a pane on screen shows its own state.
+         * [onScreen] is a host ID and the IDs of its blocks on screen.
          */
-        internal fun postsNow(inUse: Boolean, onScreen: Pair<String, String>?, pane: Pair<String, String>): Boolean =
-            !inUse || (onScreen != null && onScreen != pane)
+        internal fun postsNow(inUse: Boolean, onScreen: Pair<String, Set<String>>?, pane: Pair<String, String>): Boolean =
+            !inUse || (onScreen != null && !(onScreen.first == pane.first && pane.second in onScreen.second))
 
         const val CHANNEL_ALERTS = "alerts"
         const val CHANNEL_SERVICE = "connection"

@@ -9,8 +9,10 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -26,6 +28,7 @@ import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import de.uditkaro.rax.AppGraph
 import de.uditkaro.rax.ui.home.HomeRoute
+import de.uditkaro.rax.ui.home.SideList
 import de.uditkaro.rax.ui.hosts.HostEditorRoute
 import de.uditkaro.rax.ui.tailnet.TailscaleScreen
 import de.uditkaro.rax.ui.settings.AcknowledgementsScreen
@@ -35,6 +38,7 @@ import de.uditkaro.rax.ui.settings.SettingsScreen
 import de.uditkaro.rax.ui.settings.ThemeScreen
 import de.uditkaro.rax.ui.terminal.TerminalScreen
 import de.uditkaro.rax.ui.terminal.TerminalViewModel
+import de.uditkaro.rax.ui.terminal.WideTerminalScreen
 import kotlinx.serialization.Serializable
 
 sealed interface Screen : NavKey {
@@ -61,8 +65,11 @@ private const val PUSH_MS = 380
 fun RaxNavigation(graph: AppGraph, system: SystemActions, pendingOpen: Screen.Terminal?, onPendingOpened: () -> Unit) {
     val backStack = rememberNavBackStack(Screen.Home)
     val pop: () -> Unit = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) }
-    // A pane a notification asked for, in the session whose screen is open already.
+    // A pane a notification asked for, or a tab the list next to the open tab asked for, in the session whose
+    // screen is open already.
     var paneRequest by remember { mutableStateOf<Screen.Terminal?>(null) }
+    val workspace = remember { Workspace() }
+    val listDetail = remember(graph, workspace) { ListDetailStrategy(graph, workspace) }
 
     if (pendingOpen != null) {
         val top = backStack.lastOrNull() as? Screen.Terminal
@@ -90,16 +97,44 @@ fun RaxNavigation(graph: AppGraph, system: SystemActions, pendingOpen: Screen.Te
             rememberSaveableStateHolderNavEntryDecorator(),
             rememberViewModelStoreNavEntryDecorator(),
         ),
+        // A wide screen shows Home as a list next to the open tab.
+        sceneStrategies = if (isWideWindow()) listOf(listDetail) else emptyList(),
         transitionSpec = { pushIn togetherWith pushOut },
         popTransitionSpec = { popIn togetherWith popOut },
         predictivePopTransitionSpec = { popIn togetherWith popOut },
         // A screen opens and closes screens only while it is on top. A screen that slides away still
         // takes taps, and they must not act on the screen below it.
         entryProvider = entryProvider {
-            entry<Screen.Home> { key -> HomeRoute(graph, system, open = { backStack.openFrom(key, it) }) }
-            entry<Screen.Terminal> { key ->
+            entry<Screen.Home>(metadata = ListDetailStrategy.list()) { key ->
+                val beside = LocalListBesideTab.current
+                HomeRoute(
+                    graph,
+                    system,
+                    open = { screen ->
+                        val top = backStack.lastOrNull()
+                        when {
+                            top == key -> {
+                                workspace.listOver = false
+                                backStack.add(screen)
+                            }
+                            // The list next to an open tab opens a tab in the open tab's place.
+                            beside && top is Screen.Terminal && screen is Screen.Terminal -> {
+                                workspace.listOver = false
+                                // The open screen switches to a tab of its own session, and keeps its connection.
+                                if (top.hostId == screen.hostId && top.sessionId == screen.sessionId) paneRequest = screen
+                                else backStack[backStack.lastIndex] = screen
+                            }
+                            beside && top is Screen.Terminal -> backStack.add(screen)
+                        }
+                    },
+                    side = if (beside) sideList(graph, workspace) else null,
+                )
+            }
+            entry<Screen.Terminal>(metadata = ListDetailStrategy.detail()) { key ->
                 val app = LocalContext.current.applicationContext as Application
-                val vm = viewModel { TerminalViewModel(app, key.hostId, key.sessionId, key.windowId, key.blockId) }
+                val wide = isWideWindow()
+                val vm = viewModel { TerminalViewModel(app, key.hostId, key.sessionId, key.windowId, key.blockId, wide) }
+                LaunchedEffect(vm, wide) { vm.setWide(wide) }
                 val request = paneRequest
                 LaunchedEffect(request) {
                     if (request != null && request.hostId == key.hostId && request.sessionId == key.sessionId) {
@@ -107,7 +142,27 @@ fun RaxNavigation(graph: AppGraph, system: SystemActions, pendingOpen: Screen.Te
                         paneRequest = null
                     }
                 }
-                TerminalScreen(graph, system, vm, onBack = { backStack.close(key) })
+                val onBack = { backStack.close(key) }
+                if (wide) {
+                    DisposableEffect(vm) {
+                        workspace.terminal = vm
+                        onDispose { if (workspace.terminal === vm) workspace.terminal = null }
+                    }
+                    val settings by graph.settings.collectAsStateWithLifecycle()
+                    val beside = fitsListBeside()
+                    WideTerminalScreen(
+                        graph,
+                        system,
+                        vm,
+                        listDocked = beside && settings?.listHidden != true,
+                        onShowList = { if (beside) graph.updateSettings { setListHidden(false) } else workspace.listOver = true },
+                        actions = workspace.actions,
+                        onActions = { workspace.actions = it },
+                        onBack = onBack,
+                    )
+                } else {
+                    TerminalScreen(graph, system, vm, onBack = onBack)
+                }
             }
             entry<Screen.HostEditor> { key -> HostEditorRoute(graph, system, key, onClose = { backStack.close(key) }) }
             entry<Screen.Tailscale> { key ->
@@ -123,6 +178,26 @@ fun RaxNavigation(graph: AppGraph, system: SystemActions, pendingOpen: Screen.Te
             }
             entry<Screen.License> { key -> LicenseScreen(key.title, key.asset, onBack = { backStack.close(key) }) }
         },
+    )
+}
+
+/** What the list next to an open tab shows of that tab. */
+@Composable
+private fun sideList(graph: AppGraph, workspace: Workspace): SideList {
+    val vm = workspace.terminal
+    val target = key(vm) { vm?.target?.collectAsStateWithLifecycle()?.value }
+    val working = key(vm) { vm?.working?.collectAsStateWithLifecycle()?.value } == true
+    val beside = fitsListBeside()
+    return SideList(
+        hostId = vm?.hostId,
+        sessionId = vm?.sessionId,
+        tabId = target?.windowId,
+        working = working,
+        onActions = {
+            workspace.listOver = false
+            workspace.actions = true
+        },
+        onHide = { if (beside) graph.updateSettings { setListHidden(true) } else workspace.listOver = false },
     )
 }
 

@@ -185,3 +185,21 @@ editor at the new key's fingerprint and Trust.
   and from Paste while the clipboard holds a file. The pane gets their paths, as a file dropped on
   a desktop terminal does. While they go out, a pill at the bottom of the terminal shows the
   progress and a button that stops it.
+
+## A wide screen
+
+In a window at least 600dp wide and 480dp tall, such as a tablet, an open tab shows next to Home's
+list, as in Rex's own apps.
+
+- The list has one line per tab: its tile, its title and its directory. The open tab's row has a
+  plate and the menu for pane, tab and session actions, so the tab has no top bar.
+- Every pane of the tab shows at once, in Rex's layout, each in a rounded block in the terminal's
+  colour on `RaxColors.backdrop`. The pane touched last gets the keys, and the others are fainter,
+  as in Rex's windows. A floating pane has a shadow.
+- There is no dock, so the panes reach the bottom of the screen. The key row comes with the
+  keyboard.
+- A button at the top of the list hides it. A small bar over the first pane then has the button
+  that shows it again, the tab's name with the tab switcher, and the menu.
+- In a window narrower than 840dp the list opens over the tab, on a dim, and closes when a tab is
+  picked.
+- Another tab from the list takes the place of the open one, and the list stays as it is.

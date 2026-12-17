@@ -22,6 +22,8 @@ data class Settings(
     val backgroundAlerts: Boolean = false,
     /** Tailnet hosts go through the Tailscale app on the phone, and Rax runs no Tailscale node of its own. */
     val tailscaleApp: Boolean = false,
+    /** On a wide screen, the list next to an open tab is out of sight. */
+    val listHidden: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_FONT = "paper-mono"
@@ -43,6 +45,7 @@ class SettingsStore(context: Context) {
         val fontSize = floatPreferencesKey("font_size")
         val backgroundAlerts = booleanPreferencesKey("background_alerts")
         val tailscaleApp = booleanPreferencesKey("tailscale_app")
+        val listHidden = booleanPreferencesKey("list_hidden")
     }
 
     val settings: Flow<Settings> = data.data.map { p ->
@@ -56,6 +59,7 @@ class SettingsStore(context: Context) {
                 .coerceIn(Settings.FONT_SIZES.start, Settings.FONT_SIZES.endInclusive),
             backgroundAlerts = p[Keys.backgroundAlerts] ?: false,
             tailscaleApp = p[Keys.tailscaleApp] ?: false,
+            listHidden = p[Keys.listHidden] ?: false,
         )
     }
 
@@ -73,4 +77,6 @@ class SettingsStore(context: Context) {
     suspend fun setBackgroundAlerts(on: Boolean) = data.edit { it[Keys.backgroundAlerts] = on }
 
     suspend fun setTailscaleApp(on: Boolean) = data.edit { it[Keys.tailscaleApp] = on }
+
+    suspend fun setListHidden(hidden: Boolean) = data.edit { it[Keys.listHidden] = hidden }
 }
