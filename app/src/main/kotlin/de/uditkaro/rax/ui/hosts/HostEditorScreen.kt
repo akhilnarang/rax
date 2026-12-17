@@ -1,6 +1,8 @@
 package de.uditkaro.rax.ui.hosts
 
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,6 +21,7 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -68,8 +71,9 @@ import de.uditkaro.rax.ui.components.ToggleRow
 import de.uditkaro.rax.ui.home.CommandBlock
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -88,6 +92,8 @@ fun HostEditorScreen(
     describe: (address: String, tailnet: Boolean) -> HostCheck,
     ssh: SshEditing,
     askCamera: () -> Unit,
+    /** Android may no longer show its prompt for the camera, so asking for it can open system settings. */
+    cameraRefused: Boolean,
     onSave: (Host, computer: SshSecrets, jump: SshSecrets) -> Unit,
     onDelete: (Host) -> Unit,
     onClose: () -> Unit,
@@ -106,17 +112,17 @@ fun HostEditorScreen(
     fun address() = addressField.text.toString()
     val computer = rememberSaveable(saver = SshFields.Saver) { SshFields(savedTarget) }
     var useJump by rememberSaveable { mutableStateOf(savedJump != null) }
-    val jumpHost = rememberSaveable(saver = SshFields.Saver) { SshFields(savedJump) }
+    val jumpHost = rememberSaveable(saver = SshFields.Saver) { SshFields(savedJump, jump = true) }
     var tailnet by rememberSaveable { mutableStateOf(startTailnet) }
     var tailnetTouched by rememberSaveable { mutableStateOf(host != null) }
     var signIn by rememberSaveable { mutableStateOf(startSignIn) }
-    // Null signs in to the jump host the same way as to the computer.
-    var jumpSignIn by rememberSaveable { mutableStateOf(host?.sshJumpSignIn) }
+    // The way to sign in to the jump host that the user chose, where null is Same as the computer.
+    var jumpChoice by rememberSaveable { mutableStateOf(host?.sshJumpSignIn) }
+    val jumpSignIn = jumpSignInOf(signIn, jumpChoice)
     // Secrets stay out of the saved state, which Android can write to disk.
     val held = viewModel { HeldSecrets() }
     val secrets = held.computer
     val jumpSecrets = held.jump
-    var checkSecrets by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmDiscard by remember { mutableStateOf(false) }
@@ -168,15 +174,20 @@ fun HostEditorScreen(
     val jumpProblem = if (useSsh && useJump) jumpHost.problem(tailnet) else null
     secrets.CheckKey()
     jumpSecrets.CheckKey()
-    val secretProblem = if (useSsh) secrets.problem(signIn, ssh.hasPrivateKey, ssh.hasPassword) else null
-    val jumpSecretProblem = jumpSignIn?.takeIf { useSsh && useJump }?.let { jumpSecrets.problem(it, ssh.hasJumpPrivateKey, ssh.hasJumpPassword) }
+    // A saved password belongs to the computer and port it was typed for, so after either changes it is typed again.
+    val passwordSaved = ssh.hasPassword && sameComputer(savedTarget, computer.target())
+    val jumpPasswordSaved = ssh.hasJumpPassword && sameComputer(savedJump, jumpHost.target())
+    val secretProblem = if (useSsh) secrets.problem(signIn, ssh.hasPrivateKey, passwordSaved) else null
+    val jumpSecretProblem = jumpSignIn?.takeIf { useSsh && useJump }?.let { jumpSecrets.problem(it, ssh.hasJumpPrivateKey, jumpPasswordSaved) }
     val canSave = if (useSsh) {
         computerProblem == null && jumpProblem == null && secretProblem == null && jumpSecretProblem == null
     } else {
         address().isNotBlank() && check is HostCheck.Ok
     }
+    SecureWindow(secrets.showsKey || jumpSecrets.showsKey)
     val save: () -> Unit = save@{
-        checkSecrets = true
+        secrets.leaveAll()
+        jumpSecrets.leaveAll()
         // An ssh:// address typed as a Rex address gets its fields and sign-in choices first.
         if (!useSsh && takeSshAddress(address().trim())) {
             addressField.clearText()
@@ -229,7 +240,7 @@ fun HostEditorScreen(
         !jumpHost.holds(savedJump) ||
         tailnet != startTailnet ||
         signIn != startSignIn ||
-        jumpSignIn != host?.sshJumpSignIn ||
+        jumpSignIn != jumpSignInOf(startSignIn, host?.sshJumpSignIn) ||
         !secrets.empty || !jumpSecrets.empty
     val close: () -> Unit = {
         if (changed) {
@@ -327,16 +338,15 @@ fun HostEditorScreen(
             signInItems(
                 key = "ssh",
                 header = R.string.host_ssh,
-                choices = SIGN_IN_CHOICES,
+                choices = SshSignIn.entries,
                 selected = signIn,
                 onSelect = { signIn = it ?: SshSignIn.PhoneKey },
                 entry = secrets,
                 hasPrivateKey = ssh.hasPrivateKey,
-                hasPassword = ssh.hasPassword,
+                hasPassword = passwordSaved,
                 phoneKey = ssh.phoneKey,
                 phoneKeyHint = R.string.host_ssh_phone_key_hint,
                 mono = mono,
-                problem = secretProblem?.takeIf { checkSecrets || secrets.keyCheck != SshKeys.Check.Ok },
                 onDone = save,
             )
         }
@@ -354,10 +364,9 @@ fun HostEditorScreen(
         }
         if (useSsh && useJump) {
             item(key = "jump") {
-                Column(Modifier.padding(top = 16.dp)) {
-                    Group { sshFieldRows(jumpHost, mono) }
-                    jumpHost.shownProblem(tailnet)?.let { Footnote(stringResource(it)) }
-                }
+                SectionHeader(stringResource(R.string.host_jump_host))
+                Group { sshFieldRows(jumpHost, mono) }
+                jumpHost.shownProblem(tailnet)?.let { Footnote(stringResource(it)) }
             }
             ssh.changedJumpHostKey?.let { changed ->
                 item(key = "jump-host-key") {
@@ -369,16 +378,15 @@ fun HostEditorScreen(
             signInItems(
                 key = "jump-ssh",
                 header = R.string.host_jump_sign_in,
-                choices = listOf<Pair<SshSignIn?, Int>>(null to R.string.host_ssh_same) + SIGN_IN_CHOICES,
+                choices = jumpSignInChoices(signIn),
                 selected = jumpSignIn,
-                onSelect = { jumpSignIn = it },
+                onSelect = { jumpChoice = it },
                 entry = jumpSecrets,
                 hasPrivateKey = ssh.hasJumpPrivateKey,
-                hasPassword = ssh.hasJumpPassword,
+                hasPassword = jumpPasswordSaved,
                 phoneKey = ssh.phoneKey,
                 phoneKeyHint = R.string.host_ssh_phone_key_hint_jump,
                 mono = mono,
-                problem = jumpSecretProblem?.takeIf { checkSecrets || jumpSecrets.keyCheck != SshKeys.Check.Ok },
                 onDone = save,
             )
         }
@@ -423,6 +431,7 @@ fun HostEditorScreen(
                 true
             },
             askCamera = askCamera,
+            cameraRefused = cameraRefused,
             onClose = { scanning = false },
         )
     }
@@ -449,35 +458,41 @@ fun HostEditorScreen(
     }
 }
 
-private val SIGN_IN_CHOICES: List<Pair<SshSignIn?, Int>> = listOf(
-    SshSignIn.PhoneKey to R.string.host_ssh_phone_key,
-    SshSignIn.OwnKey to R.string.host_ssh_own_key,
-    SshSignIn.Password to R.string.host_ssh_password,
-)
+/** The label of a way to sign in. Null signs in to a jump host the same way as to the computer. */
+private fun signInLabel(signIn: SshSignIn?): Int = when (signIn) {
+    null -> R.string.host_ssh_same
+    SshSignIn.PhoneKey -> R.string.host_ssh_phone_key
+    SshSignIn.OwnKey -> R.string.host_ssh_own_key
+    SshSignIn.Password -> R.string.host_ssh_password
+}
 
 /**
- * The computer, port and user of an SSH computer or jump host, as typed. [socket] is kept from a
- * saved `ssh://` address that named Rex's socket.
+ * The computer, port and user of an SSH computer or of its [jump] host, as typed, and the socket that a
+ * pasted, scanned or saved `ssh://` address named in place of Rex's own. A jump host has no socket.
  */
 @Stable
-class SshFields private constructor(host: String, port: String, user: String, socket: String?, left: Set<Part>) {
+class SshFields private constructor(host: String, port: String, user: String, socket: String?, left: Set<Part>, val jump: Boolean) {
     enum class Part { Host, Port, User }
 
-    constructor(target: RexEndpoint.SshTarget?) : this(
+    constructor(target: RexEndpoint.SshTarget?, jump: Boolean = false) : this(
         target?.host.orEmpty(),
         portText(target),
         target?.user.orEmpty(),
-        target?.socket,
+        target?.socket.takeUnless { jump },
         if (target != null) Part.entries.toSet() else emptySet(),
+        jump,
     )
 
     val hostField = TextFieldState(host)
     val portField = TextFieldState(port)
     val userField = TextFieldState(user)
+
+    /** Shown while it holds a path, so the user sees where Rax connects. The user can only clear it. */
+    val socketField = TextFieldState(socket.orEmpty())
     val host: String get() = hostField.text.toString()
     val port: String get() = portField.text.toString()
     val user: String get() = userField.text.toString()
-    var socket by mutableStateOf(socket)
+    val socket: String? get() = socketField.text.toString().ifEmpty { null }
 
     // The fields that the user has left, and what the fields held when the user last left one or
     // asked to save. The problem under the fields comes from these, so it shows once the user leaves
@@ -491,7 +506,8 @@ class SshFields private constructor(host: String, port: String, user: String, so
 
     /** Whether the fields hold [target] as they did when made from it. */
     fun holds(target: RexEndpoint.SshTarget?): Boolean =
-        host == target?.host.orEmpty() && port == portText(target) && user == target?.user.orEmpty()
+        host == target?.host.orEmpty() && port == portText(target) && user == target?.user.orEmpty() &&
+            socket == target?.socket.takeUnless { jump }
 
     /** Called when the user leaves [part]. A field they leave empty counts only once they filled it before. */
     fun leave(part: Part) {
@@ -530,7 +546,7 @@ class SshFields private constructor(host: String, port: String, user: String, so
         setHost(target.host)
         portField.setTextAndPlaceCursorAtEnd(portText(target))
         userField.setTextAndPlaceCursorAtEnd(target.user)
-        socket = target.socket
+        if (!jump) socketField.setTextAndPlaceCursorAtEnd(target.socket.orEmpty())
     }
 
     /** Why these fields do not make an SSH address, or null when they do. */
@@ -546,9 +562,10 @@ class SshFields private constructor(host: String, port: String, user: String, so
     /** Why [host], [port] and [user] do not make an SSH address, with the field it is about, or null when they do. */
     private fun problemOf(host: String, port: String, user: String, tailnet: Boolean): Pair<Part, Int>? = when {
         // One colon is a port typed into the computer field; an IPv6 address has more.
-        host.isBlank() || host.count { it == ':' } == 1 -> Part.Host to R.string.host_invalid_ssh_computer
+        host.isBlank() || host.count { it == ':' } == 1 ->
+            Part.Host to if (jump) R.string.host_invalid_jump_computer else R.string.host_invalid_ssh_computer
         portNumber(port) == null -> Part.Port to R.string.host_invalid_ssh_port
-        user.isBlank() -> Part.User to R.string.host_invalid_ssh_user_missing
+        user.isBlank() -> Part.User to if (jump) R.string.host_invalid_jump_user_missing else R.string.host_invalid_ssh_user_missing
         RexEndpoint.parse(target(host, port, user).uri, tailnet) !is RexEndpoint.Companion.Parsed.Ok ->
             Part.Host to R.string.host_invalid_address
         else -> null
@@ -561,10 +578,10 @@ class SshFields private constructor(host: String, port: String, user: String, so
 
     companion object {
         val Saver = listSaver<SshFields, String?>(
-            save = { listOf(it.host, it.port, it.user, it.socket) + it.seen + it.left.joinToString(",") },
+            save = { listOf(it.host, it.port, it.user, it.socket) + it.seen + it.left.joinToString(",") + it.jump.toString() },
             restore = { v ->
                 val left = v[7].orEmpty().split(',').filter { it.isNotEmpty() }.map { Part.valueOf(it) }.toSet()
-                SshFields(v[0].orEmpty(), v[1].orEmpty(), v[2].orEmpty(), v[3], left).apply {
+                SshFields(v[0].orEmpty(), v[1].orEmpty(), v[2].orEmpty(), v[3], left, jump = v[8] == "true").apply {
                     seen = v.subList(4, 7).map { it.orEmpty() }
                 }
             },
@@ -624,6 +641,21 @@ private fun GroupScope.sshFieldRows(fields: SshFields, mono: FontFamily, hostMod
             onLeave = { fields.leave(SshFields.Part.User) },
         )
     }
+    if (fields.socket != null) {
+        row {
+            Field(
+                label = stringResource(R.string.host_ssh_socket),
+                state = fields.socketField,
+                placeholder = "",
+                style = RaxType.body.copy(fontFamily = mono),
+                keyboard = KeyboardOptions.Default,
+                readOnly = true,
+                trailing = {
+                    IconAction(R.drawable.ic_close, stringResource(R.string.host_ssh_socket_clear), { fields.socketField.clearText() }, tint = Rax.colors.link)
+                },
+            )
+        }
+    }
 }
 
 /** Keeps the digits of what is typed into a port field, five at most. */
@@ -650,43 +682,123 @@ internal class HeldSecrets : ViewModel() {
 /** A private key, its passphrase and a password as the user types them, and whether the key opens. */
 @Stable
 internal class SecretEntry {
+    /** The private key with its passphrase, and the password. */
+    enum class Part { Key, Password }
+
     val privateKeyField = TextFieldState()
     val passphraseField = TextFieldState()
     val passwordField = TextFieldState()
     val privateKey: String get() = privateKeyField.text.toString()
     val passphrase: String get() = passphraseField.text.toString()
     val password: String get() = passwordField.text.toString()
-    var keyCheck by mutableStateOf(SshKeys.Check.Ok)
 
-    // The key and passphrase that keyCheck is for.
-    private var checked by mutableStateOf("" to "")
+    /** Whether the user asked to see the private key in place of dots. */
+    var keyShown by mutableStateOf(false)
+
+    /** Whether the private key is on screen as text. */
+    val showsKey: Boolean get() = keyShown && privateKey.isNotEmpty()
+
+    private data class Checked(val privateKey: String, val passphrase: String, val result: SshKeys.Check)
+
+    /** The last check, and the key and passphrase it was for. */
+    private var checked by mutableStateOf(Checked("", "", SshKeys.Check.Ok))
+
+    /** What the fields held when the user last left one or asked to save, with the check of that key once it is done. */
+    private data class Seen(val privateKey: String, val passphrase: String, val password: String, val check: SshKeys.Check?)
+
+    // The parts that the user has left, and what the fields held when the user last left one or asked
+    // to save. The problem under the fields comes from these, so it shows once the user leaves the field
+    // it is about, and it does not change or move the rows below while they type.
+    private var left by mutableStateOf(emptySet<Part>())
+    private var seen by mutableStateOf<Seen?>(null)
+
+    // A check runs to its end even when the screen no longer needs it, so checks run one at a time and
+    // one that waits is dropped when newer text replaces it.
+    private val checking = Mutex()
 
     val empty: Boolean get() = privateKey.isEmpty() && passphrase.isEmpty() && password.isEmpty()
+
+    /** Whether the key needs its passphrase field. */
+    val needsPassphrase: Boolean
+        get() = checked.result == SshKeys.Check.NeedsPassphrase || checked.result == SshKeys.Check.WrongPassphrase || passphrase.isNotEmpty()
 
     @Composable
     fun CheckKey() {
         val privateKey = privateKey
-        val passphrase = passphrase
-        LaunchedEffect(privateKey, passphrase) {
-            // Opening a key with a passphrase takes a moment of hashing, so it waits until the typing stops.
-            if (passphrase.isNotEmpty()) delay(400)
-            keyCheck = checkKey(privateKey, passphrase)
-            checked = privateKey to passphrase
-        }
+        val noPassphrase = passphrase.isEmpty()
+        // A key is checked as it changes, and again when its passphrase is cleared, which shows whether it
+        // needs one. A passphrase is checked once the user leaves its field or asks to save, because each
+        // check of one runs the key's slow hashing.
+        LaunchedEffect(privateKey) { check(privateKey, passphrase) }
+        LaunchedEffect(noPassphrase) { if (noPassphrase) check(privateKey, "") }
+        val seen = seen
+        LaunchedEffect(seen) { if (seen != null && seen.check == null) check(seen.privateKey, seen.passphrase) }
     }
 
-    /** Whether the key opens, checked again if the last check was for older text. */
-    suspend fun recheck(): Boolean = checked == (privateKey to passphrase) && keyCheck == SshKeys.Check.Ok ||
-        checkKey(privateKey, passphrase) == SshKeys.Check.Ok
+    private suspend fun check(privateKey: String, passphrase: String): SshKeys.Check = checking.withLock {
+        val result = checked.takeIf { it.privateKey == privateKey && it.passphrase == passphrase }?.result
+            ?: checkKey(privateKey, passphrase)
+        checked = Checked(privateKey, passphrase, result)
+        seen?.let { s -> if (s.check == null && s.privateKey == privateKey && s.passphrase == passphrase) seen = s.copy(check = result) }
+        result
+    }
 
-    /** Why Rax could not sign in with [signIn] and what was typed or saved, or null. */
-    fun problem(signIn: SshSignIn, hasPrivateKey: Boolean, hasPassword: Boolean): Int? = when (signIn) {
+    /** Whether the key opens with the passphrase, checked first if no check was for this text. */
+    suspend fun recheck(): Boolean = check(privateKey, passphrase) == SshKeys.Check.Ok
+
+    /** Called when the user leaves a field of [part]. One they leave empty counts only once they filled it before. */
+    fun leave(part: Part) {
+        val filled = when (part) {
+            Part.Key -> privateKey.isNotBlank() || passphrase.isNotEmpty()
+            Part.Password -> password.isNotEmpty()
+        }
+        if (filled) left = left + part
+        see()
+    }
+
+    /** Called when the user asks to save. */
+    fun leaveAll() {
+        left = Part.entries.toSet()
+        see()
+    }
+
+    private fun see() {
+        val k = privateKey
+        val p = passphrase
+        seen = Seen(k, p, password, checked.takeIf { it.privateKey == k && it.passphrase == p }?.result)
+    }
+
+    /**
+     * Why Rax could not sign in with [signIn] and what is typed or saved, or null. A key whose check has not
+     * finished counts as no problem here; saving checks it first.
+     */
+    fun problem(signIn: SshSignIn, hasPrivateKey: Boolean, hasPassword: Boolean): Int? {
+        val check = checked.takeIf { it.privateKey == privateKey && it.passphrase == passphrase }?.result
+        return problemOf(signIn, privateKey, check, password, hasPrivateKey, hasPassword)
+    }
+
+    /** The problem to show under the fields, or null. */
+    fun shownProblem(signIn: SshSignIn, hasPrivateKey: Boolean, hasPassword: Boolean): Int? {
+        val s = seen ?: return null
+        val part = if (signIn == SshSignIn.Password) Part.Password else Part.Key
+        if (part !in left) return null
+        return problemOf(signIn, s.privateKey, s.check, s.password, hasPrivateKey, hasPassword)
+    }
+
+    private fun problemOf(
+        signIn: SshSignIn,
+        privateKey: String,
+        check: SshKeys.Check?,
+        password: String,
+        hasPrivateKey: Boolean,
+        hasPassword: Boolean,
+    ): Int? = when (signIn) {
         SshSignIn.PhoneKey -> null
         SshSignIn.OwnKey -> if (privateKey.isBlank()) {
             R.string.host_ssh_key_missing.takeUnless { hasPrivateKey }
         } else {
-            when (keyCheck) {
-                SshKeys.Check.Ok -> null
+            when (check) {
+                null, SshKeys.Check.Ok -> null
                 SshKeys.Check.NeedsPassphrase -> R.string.host_ssh_key_needs_passphrase
                 SshKeys.Check.WrongPassphrase -> R.string.host_ssh_key_wrong_passphrase
                 SshKeys.Check.Invalid -> R.string.host_ssh_key_invalid
@@ -698,11 +810,21 @@ internal class SecretEntry {
     fun typed() = SshSecrets(privateKey.trim().ifEmpty { null }, passphrase, password.ifEmpty { null })
 }
 
+/** Keeps the window out of screenshots and the recent apps' thumbnails while [secure] is true. */
+@Composable
+internal fun SecureWindow(secure: Boolean) {
+    val window = LocalActivity.current?.window ?: return
+    DisposableEffect(window, secure) {
+        if (secure) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose { if (secure) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+    }
+}
+
 /** A choice of how to sign in, and the key or password it needs. A null choice signs in the same way as to the computer. */
 private fun LazyListScope.signInItems(
     key: String,
     header: Int,
-    choices: List<Pair<SshSignIn?, Int>>,
+    choices: List<SshSignIn?>,
     selected: SshSignIn?,
     onSelect: (SshSignIn?) -> Unit,
     entry: SecretEntry,
@@ -711,14 +833,13 @@ private fun LazyListScope.signInItems(
     phoneKey: suspend () -> String,
     phoneKeyHint: Int,
     mono: FontFamily,
-    problem: Int?,
     onDone: () -> Unit,
 ) {
     item(key = key) {
         SectionHeader(stringResource(header))
         Group {
-            choices.forEach { (choice, label) ->
-                row { CheckRow(stringResource(label), selected == choice, { onSelect(choice) }) }
+            choices.forEach { choice ->
+                row { CheckRow(stringResource(signInLabel(choice)), selected == choice, { onSelect(choice) }) }
             }
         }
     }
@@ -741,12 +862,13 @@ private fun LazyListScope.signInItems(
                             style = RaxType.body,
                             keyboard = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
                             onDone = onDone,
+                            onLeave = { entry.leave(SecretEntry.Part.Password) },
                             hidden = true,
                         )
                     }
                 }
             }
-            if (problem != null) Footnote(stringResource(problem))
+            entry.shownProblem(selected, hasPrivateKey, hasPassword)?.let { Footnote(stringResource(it)) }
         }
     }
 }
@@ -759,7 +881,7 @@ internal fun GroupScope.privateKeyRows(entry: SecretEntry, saved: Boolean, mono:
     row {
         // A pasted key is hidden like a password, so it does not show on screen or in a
         // screenshot until the user asks to see it.
-        var shown by remember { mutableStateOf(false) }
+        val shown = entry.keyShown
         Field(
             label = stringResource(R.string.host_ssh_private_key),
             state = entry.privateKeyField,
@@ -767,6 +889,7 @@ internal fun GroupScope.privateKeyRows(entry: SecretEntry, saved: Boolean, mono:
             style = RaxType.footnote.copy(fontFamily = mono),
             keyboard = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
             modifier = keyModifier,
+            onLeave = { entry.leave(SecretEntry.Part.Key) },
             // Still a multi-line field while hidden, so a pasted key keeps its line breaks.
             lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = if (shown) 8 else 1),
             hidden = !shown,
@@ -775,14 +898,14 @@ internal fun GroupScope.privateKeyRows(entry: SecretEntry, saved: Boolean, mono:
                     IconAction(
                         if (shown) R.drawable.ic_visibility_off else R.drawable.ic_visibility,
                         stringResource(if (shown) R.string.host_ssh_hide_key else R.string.host_ssh_show_key),
-                        { shown = !shown },
+                        { entry.keyShown = !shown },
                         tint = Rax.colors.link,
                     )
                 }
             },
         )
     }
-    if (entry.keyCheck == SshKeys.Check.NeedsPassphrase || entry.keyCheck == SshKeys.Check.WrongPassphrase || entry.passphrase.isNotEmpty()) {
+    if (entry.needsPassphrase) {
         row {
             Field(
                 label = stringResource(R.string.host_ssh_passphrase),
@@ -790,6 +913,7 @@ internal fun GroupScope.privateKeyRows(entry: SecretEntry, saved: Boolean, mono:
                 placeholder = "",
                 style = RaxType.body,
                 keyboard = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                onLeave = { entry.leave(SecretEntry.Part.Key) },
                 hidden = true,
             )
         }
@@ -839,6 +963,7 @@ internal fun Field(
     onLeave: () -> Unit = {},
     lineLimits: TextFieldLineLimits = TextFieldLineLimits.SingleLine,
     hidden: Boolean = false,
+    readOnly: Boolean = false,
     /** A button at the end of the row, such as one that shows what [hidden] hides. */
     trailing: (@Composable () -> Unit)? = null,
 ) {
@@ -854,6 +979,7 @@ internal fun Field(
                 focused = it.isFocused
             }
             .then(if (hidden) Modifier.semantics { password() } else Modifier),
+        readOnly = readOnly,
         inputTransformation = input,
         textStyle = style.copy(color = c.text),
         keyboardOptions = keyboard,

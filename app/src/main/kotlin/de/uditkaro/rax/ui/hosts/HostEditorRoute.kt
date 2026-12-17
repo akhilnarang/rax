@@ -1,16 +1,18 @@
 package de.uditkaro.rax.ui.hosts
 
+import android.Manifest
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.uditkaro.rax.AppGraph
 import de.uditkaro.rax.R
 import de.uditkaro.rax.connection.LocalNetwork
 import de.uditkaro.rax.data.Host
-import de.uditkaro.rax.data.SshSignIn
 import de.uditkaro.rax.data.SshStore
 import de.uditkaro.rax.rex.Problem
 import de.uditkaro.rax.rex.RexClient
@@ -31,6 +33,7 @@ fun HostEditorRoute(graph: AppGraph, system: SystemActions, key: Screen.HostEdit
     val settings by graph.settings.collectAsStateWithLifecycle()
     val states by graph.connections.states.collectAsStateWithLifecycle()
     val asked by graph.permissions.asked.collectAsStateWithLifecycle()
+    val refused by graph.permissions.refused.collectAsStateWithLifecycle()
     val list = hosts ?: return
     val host = key.hostId?.let { id -> list.firstOrNull { it.id == id } ?: return }
     val none = SshStore.Saved(privateKey = false, password = false)
@@ -41,21 +44,24 @@ fun HostEditorRoute(graph: AppGraph, system: SystemActions, key: Screen.HostEdit
     val mono = rememberTerminalFontFamily(graph, settings?.fontId ?: return)
     val r = context.resources
     val state = host?.let { states[it.id] }
-    val keyProblem = when (val link = state?.link) {
-        is RexClient.State.Down -> link.problem
-        is RexClient.State.Connecting -> link.lastProblem
-        else -> null
-    }.let { it as? Problem.Ssh }?.takeIf { it.reason == SshFailure.Reason.HostKeyChanged }
-    val changedHostKey = keyProblem?.takeIf { !it.jump }?.hostKey
-    val changedJumpHostKey = keyProblem?.takeIf { it.jump }?.hostKey
+    // Only a connection that stopped at the changed key waits for the user. One that tries again, as
+    // after Trust, shows the key again only if it stops at it.
+    val keyProblem = (state?.link as? RexClient.State.Down)?.problem
+        .let { it as? Problem.Ssh }?.takeIf { it.reason == SshFailure.Reason.HostKeyChanged }
+    // The keys the user trusted here, so a Trust row goes as soon as it is tapped, while the host is still
+    // Down. A trusted key is saved, so the computer cannot show it as a changed key again.
+    var trusted by remember { mutableStateOf(emptySet<String>()) }
+    val changedHostKey = keyProblem?.takeIf { !it.jump }?.hostKey?.takeIf { it !in trusted }
+    val changedJumpHostKey = keyProblem?.takeIf { it.jump }?.hostKey?.takeIf { it !in trusted }
     fun trust(id: String?, key: String?) {
         if (host == null || id == null || key == null) return
+        trusted = trusted + key
         graph.scope.launch {
             graph.sshStore.saveHostKey(id, key)
             graph.retry(host)
         }
     }
-    val ssh = remember(secrets, jumpSecrets, keyProblem, host) {
+    val ssh = remember(secrets, jumpSecrets, changedHostKey, changedJumpHostKey, host) {
         SshEditing(
             phoneKey = { graph.sshKey.filterNotNull().first().line },
             hasPrivateKey = secrets.privateKey,
@@ -102,31 +108,37 @@ fun HostEditorRoute(graph: AppGraph, system: SystemActions, key: Screen.HostEdit
         },
         ssh = ssh,
         askCamera = system.askCamera,
+        cameraRefused = Manifest.permission.CAMERA in refused,
         onSave = { saved, typed, jumpTyped ->
-            val isSsh = RexEndpoint.isSsh(saved.address)
             graph.scope.launch {
                 // The secrets go first, because saving the host can start its connection at once.
                 val store = graph.sshStore
-                if (!isSsh) {
+                if (!RexEndpoint.isSsh(saved.address)) {
                     store.forget(saved.id)
                 } else {
-                    // A host key belongs to one computer, so another address starts over with the key it shows.
-                    if (host != null && sshAddress(host.address) != sshAddress(saved.address)) store.forgetHostKey(saved.id)
-                    saveSecrets(store, saved.id, saved.sshSignIn, typed)
-                    val jumpSignIn = saved.sshJumpSignIn
-                    when {
-                        saved.sshJump == null -> store.forgetJump(saved.id)
-                        else -> {
-                            if (host?.sshJump != null && sshAddress(host.sshJump) != sshAddress(saved.sshJump)) store.forgetHostKey(saved.jumpId)
-                            if (jumpSignIn == null) store.forgetSecrets(saved.jumpId) else saveSecrets(store, saved.jumpId, jumpSignIn, jumpTyped)
-                        }
+                    // A host key and a password belong to one computer and port, so another one starts over.
+                    val moved = !sameComputer(host?.address, saved.address)
+                    if (moved) store.forgetHostKey(saved.id)
+                    store.apply(saved.id, secretChange(saved.sshSignIn, typed, moved))
+                    if (saved.sshJump == null) {
+                        store.forgetJump(saved.id)
+                    } else {
+                        val jumpMoved = !sameComputer(host?.sshJump, saved.sshJump)
+                        if (jumpMoved) store.forgetHostKey(saved.jumpId)
+                        store.apply(saved.jumpId, secretChange(jumpSignInOf(saved.sshSignIn, saved.sshJumpSignIn), jumpTyped, jumpMoved))
                     }
                 }
                 graph.hostStore.save(saved)
-                // A host that failed to sign in tries again with what was just saved. A host on another
-                // computer gets a new connection anyway, and waking the old one would reach the old computer.
-                val moved = host != null && (sshAddress(host.address) != sshAddress(saved.address) || host.sshJump != saved.sshJump)
-                if (isSsh && host != null && !moved) graph.retry(saved)
+                // A host that waits for the user, such as after a refused sign-in or a Rex that is too old,
+                // tries again with what was just saved. It waits until the connections have taken up the
+                // save, because before that a host moved to another computer still has the old computer's.
+                if (host != null) {
+                    graph.connections.hosts.first { hosts ->
+                        val now = hosts.orEmpty().firstOrNull { it.id == saved.id }
+                        now == saved || now != host
+                    }
+                    graph.retry(saved)
+                }
             }
             // Asked here, where the user has just chosen a computer on the local network, and only once;
             // after that, Home offers it on the hosts that need it.
@@ -146,17 +158,14 @@ fun HostEditorRoute(graph: AppGraph, system: SystemActions, key: Screen.HostEdit
     )
 }
 
-/** Saves what [id] signs in with: nothing for the phone's key, else what was typed, if anything. */
-private suspend fun saveSecrets(store: SshStore, id: String, signIn: SshSignIn, typed: SshSecrets) {
-    when (signIn) {
-        SshSignIn.PhoneKey -> store.forgetSecrets(id)
-        SshSignIn.OwnKey -> typed.privateKey?.let { store.saveOwnKey(id, it, typed.passphrase) }
-        SshSignIn.Password -> typed.password?.let { store.savePassword(id, it) }
+private suspend fun SshStore.apply(id: String, change: SecretChange) {
+    when (change) {
+        SecretChange.Keep -> Unit
+        SecretChange.Forget -> forgetSecrets(id)
+        is SecretChange.SaveKey -> saveOwnKey(id, change.privateKey, change.passphrase)
+        is SecretChange.SavePassword -> savePassword(id, change.password)
     }
 }
-
-/** The computer and port of an SSH address, which its host key belongs to. */
-private fun sshAddress(address: String): Pair<String, Int>? = RexEndpoint.parseSshTarget(address)?.let { it.host.lowercase() to it.port }
 
 /** Whether [host] can be on the local network. A name that was not looked up yet can be. */
 private fun mayBeLocal(graph: AppGraph, host: Host): Boolean {

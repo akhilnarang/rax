@@ -1,6 +1,7 @@
 package de.uditkaro.rax.ui.hosts
 
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
@@ -171,11 +172,13 @@ fun SshKeyImportScreen(graph: AppGraph, onClose: () -> Unit) {
     val mono = rememberTerminalFontFamily(graph, settings?.fontId ?: return)
     val entry = viewModel { HeldSecrets() }.computer
     entry.CheckKey()
-    val problem = entry.problem(SshSignIn.OwnKey, hasPrivateKey = false, hasPassword = false)
+    SecureWindow(entry.showsKey)
     val scope = rememberCoroutineScope()
-    // The screen still takes taps while it slides away, and a second save must not run.
+    // The screen still takes taps while it slides away, and a second save or close must not run.
     var done by remember { mutableStateOf(false) }
+    var confirmDiscard by remember { mutableStateOf(false) }
     val save: () -> Unit = {
+        entry.leaveAll()
         scope.launch {
             // The check of a key with a passphrase can still be running for what was typed last.
             if (done || !entry.recheck()) return@launch
@@ -184,12 +187,19 @@ fun SshKeyImportScreen(graph: AppGraph, onClose: () -> Unit) {
             onClose()
         }
     }
+    fun finish() {
+        if (done) return
+        done = true
+        onClose()
+    }
+    val close: () -> Unit = { if (entry.empty) finish() else confirmDiscard = true }
+    BackHandler(enabled = !entry.empty && !done) { confirmDiscard = true }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
 
     LargeTitleScreen(
         title = stringResource(R.string.ssh_key_import),
-        onBack = onClose,
+        onBack = close,
         backIcon = R.drawable.ic_close,
         backLabel = stringResource(R.string.close),
         actions = {
@@ -199,8 +209,19 @@ fun SshKeyImportScreen(graph: AppGraph, onClose: () -> Unit) {
         item(key = "key") {
             Column(Modifier.padding(top = 16.dp)) {
                 Group { privateKeyRows(entry, saved = false, mono, Modifier.focusRequester(focus)) }
-                if (entry.privateKey.isNotBlank() && problem != null) Footnote(stringResource(problem))
+                entry.shownProblem(SshSignIn.OwnKey, hasPrivateKey = false, hasPassword = false)?.let { Footnote(stringResource(it)) }
             }
         }
+    }
+
+    if (confirmDiscard) {
+        ConfirmDialog(
+            title = stringResource(R.string.host_discard_title),
+            body = null,
+            action = stringResource(R.string.host_discard),
+            onConfirm = ::finish,
+            onDismiss = { confirmDiscard = false },
+            dismiss = stringResource(R.string.host_keep_editing),
+        )
     }
 }

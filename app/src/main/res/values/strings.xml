@@ -236,10 +236,15 @@
     <string name="host_ssh_port">Port</string>
     <string name="host_ssh_user">User</string>
     <string name="host_ssh_user_placeholder">you</string>
+    <string name="host_ssh_socket">Socket</string>
+    <string name="host_ssh_socket_clear">Clear socket</string>
     <string name="host_invalid_ssh_computer">Enter the computer’s name or IP address.</string>
     <string name="host_invalid_ssh_port">Use a port from 1 to 65535.</string>
     <string name="host_invalid_ssh_user_missing">Enter the user to sign in as.</string>
     <string name="host_jump">Through a jump host</string>
+    <string name="host_jump_host">Jump host</string>
+    <string name="host_invalid_jump_computer">Enter the jump host’s name or IP address.</string>
+    <string name="host_invalid_jump_user_missing">Enter the user to sign in to the jump host as.</string>
     <string name="host_jump_sign_in">Sign in to the jump host with</string>
     <string name="host_ssh_same">Same as the computer</string>
     <string name="host_ssh_phone_key_hint_jump">Add this key to ~/.ssh/authorized_keys on the jump host.</string>
@@ -285,6 +290,8 @@
     <string name="scan_not_rex">This QR code has no Rex address.</string>
     <string name="scan_camera_off">Rax needs the camera to scan the code.</string>
     <string name="scan_allow_camera">Allow camera</string>
+    <string name="scan_camera_refused">Rax needs the camera to scan the code. Allow it in Android’s settings for Rax.</string>
+    <string name="scan_open_settings">Open settings</string>
     <string name="host_delete">Delete host</string>
     <string name="host_delete_title">Delete %1$s?</string>
     <string name="host_delete_body">Rax forgets this computer. Its sessions keep running in Rex.</string>
@@ -339,6 +346,7 @@
     <string name="font_error_not_font">That file is not a font.</string>
     <string name="font_error_proportional">That font is not monospaced, so its letters cannot line up in a terminal.</string>
     <string name="font_error_unreadable">That file could not be read.</string>
+    <string name="font_error_too_large">That file is larger than %1$d MB, which is too large for a font.</string>
     <string name="font_error_not_saved">The font could not be saved on this phone.</string>
     <string name="font_error_not_removed">The font could not be removed.</string>
 
@@ -346,6 +354,5 @@
     <string name="acknowledgements_themes">Themes</string>
     <string name="acknowledgements_software">Software</string>
     <string name="acknowledgements_fonts">Fonts</string>
-    <string name="font_error_too_large">That file is larger than %1$d MB, which is too large for a font.</string>
     <string name="acknowledgements_idea">Inspired by</string>
 </resources>

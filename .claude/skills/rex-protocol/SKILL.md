@@ -340,7 +340,8 @@ alike, so each stream tries the forward first. Decisions on top:
   blocks the host until the user trusts it in the host editor, which shows its SHA-256 fingerprint.
   The handshake asks for a key of the saved type first, so a server with several keys shows the
   same one, and a server that no longer has that type shows another key, which blocks the same
-  way. Changing the computer or port in the editor forgets the saved key.
+  way. Changing the computer or port in the editor forgets the saved key, and a saved password,
+  which the editor then asks for again.
 - `SshStore` keeps the secrets in `noBackupFilesDir`, encrypted with a keystore key that cannot
   leave the phone, and the host keys, which are public, in `files/datastore/ssh_host_keys`, which
   backups and device transfer carry with the hosts. A restored host therefore still refuses a
@@ -352,7 +353,8 @@ alike, so each stream tries the forward first. Decisions on top:
   `Host.sshJumpSignIn` null signs in to it the same way as to the computer when that is a key,
   with the computer's key. A password goes only to the computer it was saved for, so with the
   computer on a password the jump host signs in with the password saved under `Host.jumpId`, and
-  without one it fails with `NoSecret`. Its own secrets and host key are in `SshStore` under
+  without one it fails with `NoSecret`. The editor does not offer Same as the computer then, and
+  saves `Password` for the jump host. Its own secrets and host key are in `SshStore` under
   `Host.jumpId`. Through Tailscale and the local network permission apply to the jump host, the
   first computer Rax dials.
 - What to sign in with is read at each sign-in, so a new password applies at the next one without

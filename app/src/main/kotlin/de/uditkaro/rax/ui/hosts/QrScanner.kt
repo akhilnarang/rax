@@ -59,10 +59,11 @@ import kotlinx.coroutines.delay
 
 /**
  * The camera, full screen, until it sees a QR code. [accept] returns false for a code that is not
- * for Rax, which the screen says while it keeps looking. [askCamera] asks Android for the camera.
+ * for Rax, which the screen says while it keeps looking. [askCamera] asks Android for the camera,
+ * which opens system settings once Android no longer shows its prompt, as when [cameraRefused].
  */
 @Composable
-fun QrScanner(accept: (String) -> Boolean, askCamera: () -> Unit, onClose: () -> Unit) {
+fun QrScanner(accept: (String) -> Boolean, askCamera: () -> Unit, cameraRefused: Boolean, onClose: () -> Unit) {
     val context = LocalContext.current
     var allowed by remember { mutableStateOf(hasCamera(context)) }
     // Android's prompt pauses the screen, so its answer is read when the screen resumes.
@@ -70,7 +71,9 @@ fun QrScanner(accept: (String) -> Boolean, askCamera: () -> Unit, onClose: () ->
         allowed = hasCamera(context)
         onPauseOrDispose {}
     }
-    LaunchedEffect(Unit) { if (!allowed) askCamera() }
+    // Only Android's own prompt comes up without a tap. System settings open only from the button, whose
+    // message says why.
+    LaunchedEffect(Unit) { if (!allowed && !cameraRefused) askCamera() }
 
     var wrongCode by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(wrongCode) {
@@ -92,6 +95,7 @@ fun QrScanner(accept: (String) -> Boolean, askCamera: () -> Unit, onClose: () ->
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     val message = when {
+                        !allowed && cameraRefused -> stringResource(R.string.scan_camera_refused)
                         !allowed -> stringResource(R.string.scan_camera_off)
                         wrongCode != null -> stringResource(R.string.scan_not_rex)
                         else -> stringResource(R.string.scan_title)
@@ -103,7 +107,13 @@ fun QrScanner(accept: (String) -> Boolean, askCamera: () -> Unit, onClose: () ->
                         color = Color.White,
                         textAlign = TextAlign.Center,
                     )
-                    if (!allowed) PrimaryButton(stringResource(R.string.scan_allow_camera), askCamera, Modifier.padding(top = 16.dp))
+                    if (!allowed) {
+                        PrimaryButton(
+                            stringResource(if (cameraRefused) R.string.scan_open_settings else R.string.scan_allow_camera),
+                            askCamera,
+                            Modifier.padding(top = 16.dp),
+                        )
+                    }
                 }
             }
         }
