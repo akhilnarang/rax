@@ -71,17 +71,17 @@ internal class ByteStream(host: RexHost, ticket: ByteArray) {
     val queued: Long get() = ws.queueSize()
 
     /**
-     * Sends [length] bytes of [bytes], which must fit one message. OkHttp holds unsent messages in memory, and
-     * closes the socket when they pass 16 MiB, so this waits while more than [MAX_QUEUED] wait. [waiting] runs
-     * each time it looks. Throws once the stream has ended.
+     * Sends [length] bytes of [bytes] from [offset], which must fit one message. OkHttp holds unsent messages in
+     * memory, and closes the socket when they pass 16 MiB, so this waits while more than [MAX_QUEUED] wait.
+     * [waiting] runs each time it looks. Throws once the stream has ended.
      */
-    suspend fun write(bytes: ByteArray, length: Int, waiting: () -> Unit = {}) {
+    suspend fun write(bytes: ByteArray, offset: Int, length: Int, waiting: () -> Unit = {}) {
         while (ws.queueSize() > MAX_QUEUED) {
             checkOpen()
             waiting()
             delay(QUEUE_POLL_MS)
         }
-        if (!ws.send(bytes.toByteString(0, length))) throw failure(null)
+        if (!ws.send(bytes.toByteString(offset, length))) throw failure(null)
     }
 
     /** Tells Rex that no more bytes follow. */

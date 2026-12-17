@@ -705,7 +705,8 @@ stream (revision 14). Observed with `tools/rex-probe/tunnel.py`.
 - `com.superlogical.tunnel.info` reports `{"flavor","target","last_owner","connections"}`.
 
 Rax's `HostProxy` is an HTTP proxy on the phone's loopback address built on these: one dial tunnel per
-host and port, and one stream per connection of the browser.
+host and port, and one stream per connection of the browser, which carries that connection's requests one
+after another (see the `rex-protocol` skill).
 
 ## 6. Input
 

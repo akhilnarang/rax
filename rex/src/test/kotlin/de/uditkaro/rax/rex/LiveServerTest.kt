@@ -203,17 +203,61 @@ class LiveServerTest {
             assertEquals(1, challenges)
             val seen = origin.takeRequest()
             assertEquals(null, seen.headers["Proxy-Authorization"])
-            assertEquals("close", seen.headers["Connection"])
+            assertEquals(null, seen.headers["Connection"])
+            // The next request to the same host and port goes on the same connection, as far as the computer.
+            assertEquals(200 to "GET /second ", get("http://127.0.0.1:${origin.port}/second"))
+            val second = origin.takeRequest()
+            assertEquals(seen.connectionIndex, second.connectionIndex)
+            assertEquals(1, second.exchangeIndex)
             // The computer looks the name up, and each host and port gets its own tunnel.
             assertEquals(200 to "GET /named ", get("http://localhost:${origin.port}/named"))
             assertEquals(2, tunnelBlocks())
+            origin.takeRequest()
 
+            // Bodies of a known length and in chunks end where the next request starts.
             val body = "x".repeat(200_000)
             val posted = browser.newCall(
                 okhttp3.Request.Builder().url("http://127.0.0.1:${origin.port}/post")
                     .post(body.toByteArray().toRequestBody()).build(),
             ).execute().use { it.body.string() }
             assertEquals("POST /post $body", posted)
+            val chunks = object : okhttp3.RequestBody() {
+                override fun contentType(): okhttp3.MediaType? = null
+                override fun contentLength() = -1L
+                override fun writeTo(sink: okio.BufferedSink) {
+                    repeat(4) { sink.writeUtf8(body.substring(0, 50_000)).flush() }
+                }
+            }
+            val chunked = browser.newCall(
+                okhttp3.Request.Builder().url("http://127.0.0.1:${origin.port}/chunked").post(chunks).build(),
+            ).execute().use { it.body.string() }
+            assertEquals("POST /chunked $body", chunked)
+            assertEquals(200 to "GET /third ", get("http://127.0.0.1:${origin.port}/third"))
+            val sameConnection = (0 until 3).map { origin.takeRequest() }
+            assertEquals(listOf("chunked"), sameConnection[1].headers.values("Transfer-Encoding"))
+            assertEquals(listOf(seen.connectionIndex), sameConnection.map { it.connectionIndex }.distinct())
+
+            // On one connection, a request for another host and port gets no answer, and the browser sends it again on
+            // a new connection. Later requests need not carry the password.
+            java.net.Socket().use { socket ->
+                socket.connect(address, 5_000)
+                socket.soTimeout = 10_000
+                val auth = okhttp3.Credentials.basic(proxy.user, proxy.password)
+                val out = socket.getOutputStream()
+                val input = java.io.BufferedInputStream(socket.getInputStream())
+                fun answer(): String {
+                    val head = generateSequence { readLine(input) }.takeWhile { it.isNotEmpty() }.toList()
+                    val length = head.first { it.startsWith("Content-Length:", ignoreCase = true) }.substringAfter(':').trim().toInt()
+                    return head.first() + " " + String(input.readNBytes(length), Charsets.ISO_8859_1)
+                }
+                out.write("GET http://127.0.0.1:${origin.port}/raw1 HTTP/1.1\r\nHost: 127.0.0.1\r\nProxy-Authorization: $auth\r\n\r\n".toByteArray())
+                assertEquals("HTTP/1.1 200 OK GET /raw1 ", answer())
+                out.write("GET http://127.0.0.1:${origin.port}/raw2 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".toByteArray())
+                assertEquals("HTTP/1.1 200 OK GET /raw2 ", answer())
+                out.write("GET http://localhost:${origin.port}/raw3 HTTP/1.1\r\nHost: localhost\r\nProxy-Authorization: $auth\r\n\r\n".toByteArray())
+                assertEquals(-1, input.read())
+            }
+            assertEquals(listOf("/raw1", "/raw2"), (0 until 2).map { origin.takeRequest().target })
 
             // CONNECT carries any bytes, as it does for https.
             java.net.Socket().use { socket ->
@@ -249,6 +293,8 @@ class LiveServerTest {
             host.stop()
             host.start()
             withTimeout(15_000) { host.state.first { it.clientId != null && it.clientId != oldClient && it.canCall(sessionId) } }
+            // As a browser does for a connection that ended.
+            browser.connectionPool.evictAll()
             assertEquals(200 to "GET /again ", get("http://127.0.0.1:${origin.port}/again"))
             withTimeout(10_000) { while (tunnelBlocks() != 1) kotlinx.coroutines.delay(100) }
         } finally {
@@ -257,6 +303,17 @@ class LiveServerTest {
             origin.close()
             host.endSession(sessionId)
             assertEquals(0, left.getOrThrow())
+        }
+    }
+
+    /** One line of an HTTP head, without its CRLF. */
+    private fun readLine(input: java.io.InputStream): String {
+        val line = StringBuilder()
+        while (true) {
+            val c = input.read()
+            check(c >= 0) { "the connection ended in a head" }
+            if (c == '\n'.code) return line.toString().removeSuffix("\r")
+            line.append(c.toChar())
         }
     }
 }

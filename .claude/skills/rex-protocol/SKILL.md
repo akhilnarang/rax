@@ -244,21 +244,39 @@ computer, for the browser behind "Open on host network". Details of the blocks a
 `docs/rex-protocol.md` 5.12. Decisions on top:
 
 - A dial tunnel connects to one fixed host and port, so the proxy makes one tunnel per target a
-  request names, in the session the link came from, and one stream per connection. It closes idle
-  tunnels past 48, and all of them when the browser closes.
-- Every app on the phone reaches a loopback port, so each request must carry the proxy's random
-  password. A SOCKS proxy has no password a WebView can send, which is why it is an HTTP proxy.
-  The 407's realm is random too, so the browser gives the password to the proxy only.
+  request names, in the session the link came from, and one stream per connection of the browser.
+  A connection serves one target. It closes idle tunnels past 48, and all of them when the browser
+  closes or has been out of sight for 30 s. A new proxy opens when the browser shows again.
+- Every app on the phone reaches a loopback port, so the first request of each connection must
+  carry the proxy's random password. A SOCKS proxy has no password a WebView can send, which is why
+  it is an HTTP proxy. The 407's realm is random too, and the browser gives the password only to a
+  challenge with that realm from the proxy's address.
 - `CONNECT` carries https and WebSockets as plain bytes. A plain http request is rewritten to the
-  form a server takes, without the proxy's headers. The proxy carries one request per connection:
-  it asks the server to close, and it rewrites the answer's head to `Connection: close`. A browser
-  reuses an open proxy connection for the next request to any site, and that request would reach
-  the first site with the proxy's password in it.
+  form a server takes, without the proxy's headers, `Proxy-Authorization` among them. Each new
+  connection to a dev server costs a `data.connect`, a WebSocket and a handshake, so a connection
+  carries one request after another (`BrowserInput.relay`), on the same stream. To find where each
+  request ends, the proxy reads its body's framing as RFC 9112 writes it: `Content-Length`, or
+  `chunked` with its trailer, strict CRLF. The answers pass unchanged.
+- A request that names another target ends the connection without an answer, and the browser sends
+  it again on a new connection. Chromium keeps its proxy connections per target, so this is rare.
+  A request whose end the head does not make clear, an upgrade, one with `Expect`, one in HTTP/1.0
+  and one that asks to close are alone on their connection: as the first request, they go to the
+  target with `Connection: close`, the bytes after them pass unread, and the answer's head is
+  rewritten to `Connection: close`, so the browser sends no request with the password after them;
+  later on a connection, they end it as another target does.
+- Each connection that has not shown the password has 10 s to send its first head, and past 32 of
+  them the oldest closes, so another app cannot hold the proxy's threads. Reading from the browser,
+  answering and taking connections run on separate thread pools.
 - Rex answers WELCOME before it connects, so a target that refuses shows only as a stream that
   closes with 1001. The proxy then closes the browser's connection without an answer.
 - Only its owner may use a tunnel. A control connection that comes back as a new client owns none
-  of the old ones, so the proxy closes them and makes new ones. When Rax ends before it closed its
-  tunnels, the next proxy in that session closes those that carry its label and have no owner.
+  of the old ones, so the proxy takes them out of use and closes each once its last stream ends. A
+  tunnel whose stream failed to open is replaced and closed the same way.
+- Each proxy labels its tunnels `rax-browser <random>`. On close it waits up to 90 s for a
+  connection, a little longer than Rex keeps a dropped client, and closes the tunnels with its
+  label, also those whose dial it cancelled. When it starts, it closes tunnels of earlier proxies
+  in the session that no client owns, or that this client owns because the connection was down
+  when that proxy closed.
 
 ## Rex's built-in Tailscale
 

@@ -59,7 +59,7 @@ private suspend fun ByteStream.send(file: UploadFile, progress: (Long) -> Unit) 
             read += n
             if (read > file.size) throw RexException("size_changed", 0, "${file.name} is larger than ${file.size} bytes")
             val before = read - n
-            write(buffer, n) { progress(before - queued) }
+            write(buffer, 0, n) { progress(before - queued) }
         }
     }
     if (read != file.size) throw RexException("size_changed", 0, "${file.name} has $read bytes, not ${file.size}")
