@@ -69,7 +69,7 @@
     <string name="host_menu">More for %1$s</string>
     <string name="host_edit">Edit host</string>
     <string name="session_new">New session</string>
-    <string name="session_tabs_failed">Rex couldn’t send the tabs of this session</string>
+    <string name="session_tabs_failed">Rex couldn’t send the tabs of this session. Pull down to try again.</string>
 
     <string name="tab_fallback">Tab %1$d</string>
     <string name="program_in">%1$s in %2$s</string>

@@ -66,7 +66,8 @@ connected Rex cannot do.
   status events carry a part, so the read fills in the rest.
 - An attach, a view read or a fact read that fails with `timeout`, `conflict` or a server error is
   tried again with backoff while the connection stays up (`withRetries`). `SessionState.attach` records whether the current
-  connection attached the session, or failed to for good.
+  connection attached the session, or failed to for good. A refresh (`RexHost.refresh()`) attaches
+  those sessions again, and Home says so under a session whose tabs Rex did not send.
 - After a reconnect, every pane's facts are read again, also when the view did not change, because
   events from the time without a connection are lost.
 - Alerts: `Alert.Waiting` fires once each time a program starts to wait. A `blocked` program

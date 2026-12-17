@@ -147,6 +147,8 @@ class RexHost(
         /** The time to wait for the first load on connection [gen] is over. */
         data class LoadWaited(val gen: Int) : Msg
         data class Version(val gen: Int, val version: ServerVersion) : Msg
+        /** The user asked to refresh, so the sessions whose attach Rex refused are attached again. */
+        data object AttachFailedAgain : Msg
     }
 
     private val inbox = Channel<Msg>(Channel.UNLIMITED)
@@ -223,10 +225,16 @@ class RexHost(
 
     /**
      * For a user who asks to refresh: a connection that is down tries again at once, and one that is
-     * up gets a [RexClient.check]. Returns once the check is done.
+     * up gets a [RexClient.check], and attaches again the sessions whose attach Rex refused. Returns
+     * once the check is done.
      */
     suspend fun refresh() {
-        if (client.state.value is RexClient.State.Connected) client.check() else client.start(byUser = true)
+        if (client.state.value is RexClient.State.Connected) {
+            inbox.send(Msg.AttachFailedAgain)
+            client.check()
+        } else {
+            client.start(byUser = true)
+        }
     }
 
     private fun handle(m: Msg) {
@@ -306,6 +314,13 @@ class RexHost(
                 checkLoaded()
             }
             is Msg.LoadWaited -> if (m.gen == gen && loading) finishLoad()
+            Msg.AttachFailedAgain -> if (bootstrapped) {
+                val failed = applied.sessions.filter { it.attach == Attach.Failed }.map { it.info.id }
+                if (failed.isNotEmpty()) {
+                    edit { st -> st.copy(sessions = st.sessions.map { if (it.attach == Attach.Failed) it.copy(attach = Attach.Pending) else it }) }
+                    failed.forEach(::attach)
+                }
+            }
             is Msg.Version -> if (m.gen == gen) edit { it.copy(version = m.version) }
         }
     }

@@ -146,6 +146,28 @@ class RexHostTest {
     }
 
     @Test
+    fun aRefreshAttachesASessionAgainThatRexRefused() {
+        rex.views["session:1"] = FakeRex.view(1, null to listOf("block:a"))
+        var refuse = true
+        rex.onRequest = { control, r ->
+            if (r.method == "session.attach" && refuse) {
+                control.fail(r, "forbidden", 403)
+                true
+            } else {
+                false
+            }
+        }
+        host.start()
+        waitFor("attach refused") { it.session("session:1")?.attach == Attach.Failed }
+        assertEquals(1, rex.requests.count { it == "session.attach" })
+
+        refuse = false
+        runBlocking { host.refresh() }
+        waitFor("view after the refresh") { it.session("session:1")?.attach == Attach.Done && it.session("session:1")?.view?.revision == 1L }
+        assertEquals(2, rex.requests.count { it == "session.attach" })
+    }
+
+    @Test
     fun minimizedPanesKeepTheirFacts() {
         rex.views["session:1"] = FakeRex.view(1, null to listOf("block:a"), "minimized" to listOf("block:m"))
         rex.facts["block:m" to "program_status"] = FakeRex.status("" to "blocked")
