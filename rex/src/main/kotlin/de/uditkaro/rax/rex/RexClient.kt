@@ -539,8 +539,7 @@ class RexClient(
     private suspend fun waitForUser(me: Job) {
         while (true) {
             wake.receive()
-            var asked = false
-            if (!whileCurrent(me) { asked = userAsked } || asked) return
+            if (synchronized(lock) { loop !== me || userAsked }) return
         }
     }
 

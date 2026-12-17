@@ -5,6 +5,7 @@ import androidx.compose.animation.rememberSplineBasedDecay
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.offset
@@ -22,6 +23,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
@@ -198,26 +200,24 @@ public fun GhosttyTerminal(
     ) {
         // The grid and the overlay have their own layers, so a change of the grid's offset only moves them, and a
         // cursor blink draws only the overlay.
-        Spacer(
-            Modifier
-                .matchParentSize()
-                .graphicsLayer { translationY = controller.gridTop }
-                .drawBehind {
-                    controller.frame
-                    drawTerminal(controller)
-                },
-        )
-        Spacer(
-            Modifier
-                .matchParentSize()
-                .graphicsLayer { translationY = controller.gridTop }
-                .drawBehind {
-                    controller.frame
-                    drawTerminalOverlay(controller, handleColor)
-                },
-        )
+        GridLayer(controller) { drawTerminal(controller) }
+        GridLayer(controller) { drawTerminalOverlay(controller, handleColor) }
         TerminalContextMenu(controller)
     }
+}
+
+/** A layer that moves with the grid and draws again on each frame of the terminal. */
+@Composable
+private fun BoxScope.GridLayer(controller: TerminalController, draw: DrawScope.() -> Unit) {
+    Spacer(
+        Modifier
+            .matchParentSize()
+            .graphicsLayer { translationY = controller.gridTop }
+            .drawBehind {
+                controller.frame
+                draw()
+            },
+    )
 }
 
 /** The menu a secondary mouse click opens, anchored at the click. */

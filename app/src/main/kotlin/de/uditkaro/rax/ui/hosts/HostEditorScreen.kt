@@ -85,15 +85,20 @@ fun HostEditorScreen(
 ) {
     val savedTarget = host?.address?.takeIf(RexEndpoint::isSsh)?.let(RexEndpoint::parseSshTarget)
     val savedJump = host?.sshJump?.let(RexEndpoint::parseSshTarget)
-    var name by rememberSaveable { mutableStateOf(host?.name.orEmpty()) }
+    // What the editor opens with.
+    val startName = host?.name.orEmpty()
+    val startAddress = host?.address?.takeIf { savedTarget == null }.orEmpty()
+    val startTailnet = host?.tailnet ?: false
+    val startSignIn = host?.sshSignIn ?: SshSignIn.PhoneKey
+    var name by rememberSaveable { mutableStateOf(startName) }
     var useSsh by rememberSaveable { mutableStateOf(savedTarget != null) }
-    var address by rememberSaveable { mutableStateOf(host?.address?.takeIf { savedTarget == null }.orEmpty()) }
+    var address by rememberSaveable { mutableStateOf(startAddress) }
     val computer = rememberSaveable(saver = SshFields.Saver) { SshFields(savedTarget) }
     var useJump by rememberSaveable { mutableStateOf(savedJump != null) }
     val jumpHost = rememberSaveable(saver = SshFields.Saver) { SshFields(savedJump) }
-    var tailnet by rememberSaveable { mutableStateOf(host?.tailnet ?: false) }
+    var tailnet by rememberSaveable { mutableStateOf(startTailnet) }
     var tailnetTouched by rememberSaveable { mutableStateOf(host != null) }
-    var signIn by rememberSaveable { mutableStateOf(host?.sshSignIn ?: SshSignIn.PhoneKey) }
+    var signIn by rememberSaveable { mutableStateOf(startSignIn) }
     // Null signs in to the jump host the same way as to the computer.
     var jumpSignIn by rememberSaveable { mutableStateOf(host?.sshJumpSignIn) }
     // Secrets stay out of the saved state, which Android can write to disk.
@@ -195,14 +200,14 @@ fun HostEditorScreen(
         }
     }
     // Whether anything differs from what the editor opened with, so closing would lose it.
-    val changed = name != host?.name.orEmpty() ||
+    val changed = name != startName ||
         useSsh != (savedTarget != null) ||
-        address != host?.address?.takeIf { savedTarget == null }.orEmpty() ||
+        address != startAddress ||
         !computer.holds(savedTarget) ||
         useJump != (savedJump != null) ||
         !jumpHost.holds(savedJump) ||
-        tailnet != (host?.tailnet ?: false) ||
-        signIn != (host?.sshSignIn ?: SshSignIn.PhoneKey) ||
+        tailnet != startTailnet ||
+        signIn != startSignIn ||
         jumpSignIn != host?.sshJumpSignIn ||
         !secrets.empty || !jumpSecrets.empty
     val close: () -> Unit = {

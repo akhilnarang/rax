@@ -77,7 +77,7 @@ fun KeyBar(terminal: GhosttyTerminalState, enabled: Boolean, onHideKeyboard: () 
     ) {
         // The keys share the width, so all of them fit on a narrow phone.
         BoxWithConstraints(Modifier.weight(1f)) {
-            val caps = capStyle(listOfNotNull(TermKey.Esc.cap, "ctrl", "alt", TermKey.Tab.cap), (maxWidth - KEY_GAP * 7) / 8 - CAP_PADDING * 2, KEY_HEIGHT)
+            val caps = capStyle(listOfNotNull(TermKey.Esc.cap, "ctrl", "alt", TermKey.Tab.cap), maxWidth, keysPerRow = 8, KEY_HEIGHT)
             Row(horizontalArrangement = Arrangement.spacedBy(KEY_GAP)) {
                 val key = Modifier.weight(1f)
                 Key(TermKey.Esc.cap, key, label = stringResource(R.string.key_esc), enabled = enabled, padding = CAP_PADDING, capStyle = caps, onTap = { terminal.press(TermKey.Esc) })
@@ -223,13 +223,14 @@ private val CAP_PADDING = 4.dp
 
 /**
  * The style for the caps of one bar: the usual one at the largest size, up to its own, at which each of
- * [caps] fits a key of [keyWidth] by [keyHeight]. A large font size setting makes the caps grow until the
- * widest fills its key, and all of them stay one size.
+ * [caps] fits its key, where [keysPerRow] keys of [keyHeight] share [rowWidth]. A large font size setting
+ * makes the caps grow until the widest fills its key, and all of them stay one size.
  */
 @Composable
-private fun capStyle(caps: List<String>, keyWidth: Dp, keyHeight: Dp): TextStyle {
+private fun capStyle(caps: List<String>, rowWidth: Dp, keysPerRow: Int, keyHeight: Dp): TextStyle {
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
+    val keyWidth = (rowWidth - KEY_GAP * (keysPerRow - 1)) / keysPerRow - CAP_PADDING * 2
     return remember(caps, keyWidth, keyHeight, density, measurer) {
         val width = with(density) { keyWidth.toPx() }
         val height = with(density) { keyHeight.toPx() }
@@ -299,7 +300,7 @@ fun MoreKeys(terminal: GhosttyTerminalState, enabled: Boolean, onClose: () -> Un
         val paste = stringResource(R.string.key_paste)
         BoxWithConstraints(Modifier.weight(1f)) {
             val height = 48.dp
-            val caps = capStyle((first + second).mapNotNull { it.cap } + paste, (maxWidth - KEY_GAP * 6) / 7 - CAP_PADDING * 2, height)
+            val caps = capStyle((first + second).mapNotNull { it.cap } + paste, maxWidth, keysPerRow = first.size, height)
             val keyOf: @Composable RowScope.(TermKey) -> Unit = { key ->
                 Key(
                     text = key.cap,

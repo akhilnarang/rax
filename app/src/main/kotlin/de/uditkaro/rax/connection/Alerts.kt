@@ -46,6 +46,9 @@ class Alerts(
     /** The pane on screen, as host ID and block ID. */
     private var onScreen: Pair<String, String>? = null
 
+    /** The screen that shows [onScreen]. */
+    private var onScreenOwner: Any? = null
+
     /** Panes, as host ID and block ID, whose wait was not posted because Rax was in use. */
     private val held = LinkedHashSet<Pair<String, String>>()
 
@@ -82,9 +85,20 @@ class Alerts(
         }
     }
 
-    /** The pane the user is looking at, null when no pane is on screen. Call on the main thread. */
-    fun paneOnScreen(hostId: String?, blockId: String?) {
-        onScreen = if (hostId != null && blockId != null) hostId to blockId else null
+    /** [screen] shows this pane, the one the user is looking at. Call on the main thread. */
+    fun paneOnScreen(screen: Any, hostId: String, blockId: String) {
+        onScreenOwner = screen
+        onScreen = hostId to blockId
+    }
+
+    /**
+     * [screen] shows no pane any more. A screen can leave after the next one has shown its pane, and then that
+     * pane stays the one on screen. Call on the main thread.
+     */
+    fun paneOffScreen(screen: Any) {
+        if (onScreenOwner !== screen) return
+        onScreenOwner = null
+        onScreen = null
     }
 
     private fun postWaiting() {

@@ -192,10 +192,13 @@ class AppGraph(val app: Application) {
     }
 
     /**
-     * The pane the user is looking at, `null, null` when no pane is on screen. While Rax is in use,
-     * alerts for other panes still show. Call on the main thread.
+     * [screen] shows the pane the user is looking at. While Rax is in use, alerts for other panes still
+     * show. Call on the main thread.
      */
-    fun paneOnScreen(hostId: String?, blockId: String?) = alerts.paneOnScreen(hostId, blockId)
+    fun paneOnScreen(screen: Any, hostId: String, blockId: String) = alerts.paneOnScreen(screen, hostId, blockId)
+
+    /** [screen] shows no pane any more. Call on the main thread. */
+    fun paneOffScreen(screen: Any) = alerts.paneOffScreen(screen)
 
     /** Reconnects [host] now, and starts the app's Tailscale node again if the host uses it and it failed. */
     fun retry(host: Host) {

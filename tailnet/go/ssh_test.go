@@ -438,6 +438,57 @@ func passwordServer(t *testing.T) int32 {
 }
 
 // closedPort returns a local port that nothing listens on.
+// silentProxy listens on a port that passes one connection on to target.
+// Once silent is closed it drops what arrives from either side and stays
+// open, as a network that went away without a word.
+func silentProxy(t *testing.T, target int32, silent <-chan struct{}) int32 {
+	t.Helper()
+	proxy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { proxy.Close() })
+	go func() {
+		in, err := proxy.Accept()
+		if err != nil {
+			return
+		}
+		defer in.Close()
+		out, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(target))))
+		if err != nil {
+			return
+		}
+		defer out.Close()
+		pass := func(dst, src net.Conn) {
+			buf := make([]byte, 32<<10)
+			for {
+				n, err := src.Read(buf)
+				if err != nil {
+					return
+				}
+				select {
+				case <-silent:
+					continue
+				default:
+				}
+				dst.Write(buf[:n])
+			}
+		}
+		go pass(out, in)
+		pass(in, out)
+	}()
+	return int32(proxy.Addr().(*net.TCPAddr).Port)
+}
+
+// closesWithin waits up to d for c to close, and reports whether it did.
+func closesWithin(c *SSHConn, d time.Duration) bool {
+	deadline := time.Now().Add(d)
+	for !c.Closed() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	return c.Closed()
+}
+
 func closedPort(t *testing.T) int32 {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -530,44 +581,11 @@ func TestJumpHostThatGoesQuietTimesOut(t *testing.T) {
 	}()
 	// Between the phone and the jump host, a link that drops everything
 	// once the jump host has reached the computer.
-	proxy, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { proxy.Close() })
-	go func() {
-		in, err := proxy.Accept()
-		if err != nil {
-			return
-		}
-		defer in.Close()
-		out, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(jump))))
-		if err != nil {
-			return
-		}
-		defer out.Close()
-		pass := func(dst, src net.Conn) {
-			buf := make([]byte, 32<<10)
-			for {
-				n, err := src.Read(buf)
-				if err != nil {
-					return
-				}
-				select {
-				case <-reached:
-					continue
-				default:
-				}
-				dst.Write(buf[:n])
-			}
-		}
-		go pass(out, in)
-		pass(in, out)
-	}()
+	proxy := silentProxy(t, jump, reached)
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := NewDialHandle().ConnectSSHJump("127.0.0.1", int32(proxy.Addr().(*net.TCPAddr).Port), &SSHLogin{User: "j", Password: "jump"},
+		_, err := NewDialHandle().ConnectSSHJump("127.0.0.1", proxy, &SSHLogin{User: "j", Password: "jump"},
 			"127.0.0.1", int32(quiet.Addr().(*net.TCPAddr).Port), false, 1_500, &SSHLogin{User: "me", Password: "secret"}, nil)
 		done <- err
 	}()
@@ -615,11 +633,7 @@ func TestALostConnectionEndsAndSaysSo(t *testing.T) {
 	defer c.Close()
 
 	(<-phoneSide).Close()
-	deadline := time.Now().Add(5 * time.Second)
-	for !c.Closed() && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !c.Closed() {
+	if !closesWithin(c, 5*time.Second) {
 		t.Error("the connection still looks open after it was lost")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -635,42 +649,9 @@ func TestKeepaliveIntervalChangesOnAnOpenConnection(t *testing.T) {
 	server := passwordServer(t)
 	// Between the phone and the computer, a link that stops passing anything
 	// on and stays open, as a network that went away without a word.
-	proxy, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { proxy.Close() })
 	silent := make(chan struct{})
-	go func() {
-		in, err := proxy.Accept()
-		if err != nil {
-			return
-		}
-		defer in.Close()
-		out, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(server))))
-		if err != nil {
-			return
-		}
-		defer out.Close()
-		pass := func(dst, src net.Conn) {
-			buf := make([]byte, 32<<10)
-			for {
-				n, err := src.Read(buf)
-				if err != nil {
-					return
-				}
-				select {
-				case <-silent:
-					continue
-				default:
-				}
-				dst.Write(buf[:n])
-			}
-		}
-		go pass(out, in)
-		pass(in, out)
-	}()
-	c, err := NewDialHandle().ConnectSSH("127.0.0.1", int32(proxy.Addr().(*net.TCPAddr).Port), false, 10_000,
+	proxy := silentProxy(t, server, silent)
+	c, err := NewDialHandle().ConnectSSH("127.0.0.1", proxy, false, 10_000,
 		&SSHLogin{User: "me", Password: "secret", Socket: "/tmp/rex.sock"}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -684,11 +665,7 @@ func TestKeepaliveIntervalChangesOnAnOpenConnection(t *testing.T) {
 		t.Fatal("closed while the computer answered")
 	}
 	close(silent)
-	deadline := time.Now().Add(3 * time.Second)
-	for !c.Closed() && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !c.Closed() {
+	if !closesWithin(c, 3*time.Second) {
 		t.Error("still open after the computer stopped answering")
 	}
 }

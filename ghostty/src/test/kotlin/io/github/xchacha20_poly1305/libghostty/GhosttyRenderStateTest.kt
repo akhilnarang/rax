@@ -27,13 +27,6 @@ class GhosttyRenderStateTest {
 
     private fun write(text: String) = session.feedOutput(text.encodeToByteArray())
 
-    private fun GhosttyRenderState.text(row: Int): String = buildString {
-        for (col in 0 until columns) {
-            val length = textLength(col, row)
-            append(if (length == 0) ' ' else String(rowText(row), textOffset(col, row), length))
-        }
-    }.trimEnd()
-
     private fun update(state: GhosttyRenderState) = session.withTerminal { state.update(it) }!!
 
     @Test

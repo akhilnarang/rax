@@ -76,6 +76,9 @@ sealed interface PaneView {
     data object ElsewhereOwned : PaneView
     data object Closed : PaneView
     data object Unavailable : PaneView
+
+    /** The screen shows the pane, or its last screen while it reconnects, and not a message over it. */
+    val takesInput: Boolean get() = this == Live || this == Reconnecting
 }
 
 data class PaneTarget(val windowId: String, val blockId: String)
@@ -163,7 +166,7 @@ class TerminalViewModel(
     private var input: PaneInput? = null
     @Volatile private var theme: PaneTheme? = null
     private var visible = true
-    /** Stands for this screen in [onScreen]. */
+    /** Stands for this screen in the alerts. */
     private val screenToken = Any()
 
     /** Ends the stream once the screen has been out of sight for [HIDDEN_STREAM_MS]. */
@@ -188,7 +191,7 @@ class TerminalViewModel(
     private var syncing = false
 
     init {
-        val initial = blockId ?: window(host.value, windowId)?.let { tabPane(it, host.value?.blocks.orEmpty()) }
+        val initial = blockId ?: paneOfTab(host.value, windowId)
         if (live == null) {
             _status.value = PaneStatus.Unavailable
         } else if (initial != null) {
@@ -198,8 +201,7 @@ class TerminalViewModel(
             viewModelScope.launch {
                 live.rex.state.collect { st ->
                     if (_target.value != null) return@collect
-                    val window = window(st, windowId) ?: return@collect
-                    tabPane(window, st.blocks)?.let { show(PaneTarget(windowId, it)) }
+                    paneOfTab(st, windowId)?.let { show(PaneTarget(windowId, it)) }
                 }
             }
         }
@@ -327,6 +329,10 @@ class TerminalViewModel(
 
     fun window(st: HostState?, windowId: String? = _target.value?.windowId): WindowView? =
         st?.session(sessionId)?.view?.tabs?.firstOrNull { it.id == windowId }
+
+    /** The pane that opening tab [windowId] shows, null while its layout has not arrived. */
+    private fun paneOfTab(st: HostState?, windowId: String): String? =
+        window(st, windowId)?.let { tabPane(it, st?.blocks.orEmpty()) }
 
     fun show(target: PaneTarget, restart: Boolean = false) {
         val rex = live?.rex ?: return
@@ -469,15 +475,11 @@ class TerminalViewModel(
         repliesToProgram = false,
     )
 
-    /** The screen shows the pane, or its last screen while it reconnects, and not a message over it. */
-    private val takesInput: Boolean
-        get() = view.value.let { it == PaneView.Live || it == PaneView.Reconnecting }
-
     private fun transport(target: PaneTarget, paneInput: PaneInput) = object : GhosttyTerminalSession.Transport {
         // Under a message the last screen still scrolls, and a tap or scroll there must not reach a program that
         // reads the mouse.
         override fun sendInput(data: ByteArray) {
-            if (takesInput) paneInput.send(data)
+            if (view.value.takesInput) paneInput.send(data)
         }
 
         override fun sendResize(columns: Int, rows: Int, widthPixels: Int, heightPixels: Int) {
@@ -521,7 +523,7 @@ class TerminalViewModel(
 
     /** Shows [blockId] of tab [windowId], or the pane that [tabPane] picks. */
     fun showTab(windowId: String, blockId: String?) {
-        val block = blockId ?: window(host.value, windowId)?.let { tabPane(it, host.value?.blocks.orEmpty()) } ?: return
+        val block = blockId ?: paneOfTab(host.value, windowId) ?: return
         show(PaneTarget(windowId, block))
     }
 
@@ -712,13 +714,7 @@ class TerminalViewModel(
     /** Tells the alerts which pane the user looks at, so they can notify about the others. Main thread only. */
     private fun reportOnScreen() {
         val pane = _target.value?.blockId?.takeIf { visible }
-        if (pane != null) {
-            onScreen = screenToken
-            graph.paneOnScreen(hostId, pane)
-        } else if (onScreen === screenToken) {
-            onScreen = null
-            graph.paneOnScreen(null, null)
-        }
+        if (pane != null) graph.paneOnScreen(screenToken, hostId, pane) else graph.paneOffScreen(screenToken)
     }
 
     override fun onCleared() {
@@ -740,12 +736,6 @@ class TerminalViewModel(
          * a screen opens.
          */
         @Volatile var grid: Grid? = null
-
-        /**
-         * The screen that last told the alerts its pane. A screen that leaves can go after the next one has shown
-         * its pane, and then it must not clear that.
-         */
-        var onScreen: Any? = null
 
         /** A little longer than Rex keeps a dropped client. */
         const val RESUME_WINDOW_MS = 90_000L

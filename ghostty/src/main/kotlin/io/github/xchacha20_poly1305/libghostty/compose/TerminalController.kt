@@ -981,10 +981,6 @@ internal class TerminalController(
         session?.withTerminal { scrollScrollback(it, deltaRows * cellHeight) }
     }
 
-    /** Where the rows rest between the ends of the scrollback, lined up with the view. */
-    private val restingTop: Float
-        get() = if (paddingMode == GhosttyContentPaddingMode.INSET) padding.top else 0f
-
     /**
      * Moves the content [pixels] up through the scrollback (negative: down). The viewport moves by whole rows and the
      * rows by the rest, so the content follows by pixels. At either end of the scrollback the rows move into the
@@ -994,22 +990,28 @@ internal class TerminalController(
         val cellHeight = glyphs?.cellHeight?.toFloat() ?: return 0
         val before = terminal.scrollbar
         val target = overscroll - pixels
-        val rest = restingTop
-        when {
-            target < rest && !before.isAtBottom -> terminal.scroll(ceil((rest - target) / cellHeight).toInt())
-            target >= rest + cellHeight && before.offset > 0 ->
-                terminal.scroll(-floor((target - rest) / cellHeight).toInt())
+        // Where the rows rest between the ends of the scrollback, lined up with the view.
+        val rest = if (paddingMode == GhosttyContentPaddingMode.INSET) padding.top else 0f
+        val rows = when {
+            target < rest && !before.isAtBottom -> ceil((rest - target) / cellHeight).toInt()
+            target >= rest + cellHeight && before.offset > 0 -> -floor((target - rest) / cellHeight).toInt()
+            else -> 0
         }
-        val after = terminal.scrollbar
+        val after = if (rows == 0) {
+            before
+        } else {
+            terminal.scroll(rows)
+            terminal.scrollbar
+        }
         val moved = (after.offset - before.offset).toInt()
         val range = overscrollRange(after)
         val newOverscroll = (target + moved * cellHeight).coerceIn(range)
-        val changed = moved != 0 || newOverscroll != overscroll
         gridTop += newOverscroll - moved * cellHeight - overscroll
         overscroll = newOverscroll
         followsBottom = after.isAtBottom && overscroll <= range.start
         state.onUserScrolled()
-        if (changed) requestFrame()
+        // A move within a row changes only gridTop, which moves the grid's layers.
+        if (moved != 0) requestFrame()
         return moved
     }
 

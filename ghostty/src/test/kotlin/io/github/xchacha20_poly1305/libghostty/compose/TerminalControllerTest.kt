@@ -9,6 +9,7 @@ import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.unit.sp
 import io.github.xchacha20_poly1305.libghostty.GhosttyClipboard
 import io.github.xchacha20_poly1305.libghostty.GhosttyTerminalSession
+import io.github.xchacha20_poly1305.libghostty.text
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -104,14 +105,7 @@ class TerminalControllerTest {
         val position: Float
             get() = offset * CELL_HEIGHT - controller.gridTop
 
-        fun text(row: Int): String = with(controller.render) {
-            buildString {
-                for (column in 0 until columns) {
-                    val length = textLength(column, row)
-                    append(if (length == 0) ' ' else String(rowText(row), textOffset(column, row), length))
-                }
-            }.trimEnd()
-        }
+        fun text(row: Int): String = controller.render.text(row)
     }
 
     /**

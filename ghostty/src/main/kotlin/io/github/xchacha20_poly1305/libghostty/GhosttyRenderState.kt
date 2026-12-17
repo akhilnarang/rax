@@ -82,7 +82,7 @@ public class GhosttyRenderState {
 
     /** A new state has seen no rows yet, whatever the terminal already reported to an earlier renderer. */
     private var needsFullSnapshot = true
-    private var kittyPlacementsDirty = false
+    private var kittyPlacementsDirty = true
     private var foreground = IntArray(0)
     private var background = IntArray(0)
     private var textOffset = IntArray(0)
@@ -148,17 +148,12 @@ public class GhosttyRenderState {
             buffer = allocate(maxOf(buffer.capacity() * 2, requiredCapacity()))
         }
         scrollbar = terminal.scrollbar
-        val placementsDirty = kittyPlacementsDirty
+        if (!kittyPlacementsDirty) return changed
         kittyPlacementsDirty = false
-        val imagesChanged = if (changed || placementsDirty) {
-            val placements = readKittyPlacements(terminal)
-            val placementsChanged = placements != kittyPlacements
-            kittyPlacements = placements
-            placementsChanged
-        } else {
-            false
-        }
-        return changed || imagesChanged
+        val placements = readKittyPlacements(terminal)
+        val placementsChanged = placements != kittyPlacements
+        kittyPlacements = placements
+        return changed || placementsChanged
     }
 
     private fun allocate(capacity: Int): ByteBuffer = ByteBuffer.allocateDirect(capacity).order(ByteOrder.LITTLE_ENDIAN)

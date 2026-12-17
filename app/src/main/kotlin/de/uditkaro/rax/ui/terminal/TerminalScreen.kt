@@ -163,7 +163,7 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
     val terminalBackground = Color(theme.terminal.background)
     val hasScreen = session != null && font != null
     // Keys reach the pane while it shows, and while it reconnects, when they wait for the connection.
-    val typing = hasScreen && (view == PaneView.Live || view == PaneView.Reconnecting)
+    val typing = hasScreen && view.takesInput
     val message = view is PaneView.Failed || view == PaneView.ElsewhereOwned || view == PaneView.Closed || view == PaneView.Unavailable
     LaunchedEffect(message) {
         if (message) hideKeyboard()
@@ -259,7 +259,7 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
                     SendingPill(sending, vm::stopSending, Modifier.align(Alignment.BottomCenter).padding(horizontal = 72.dp, vertical = 12.dp))
                     PaneOverlay(
                         // The pane can be ready before its font has loaded.
-                        view = if (font == null && (view == PaneView.Live || view == PaneView.Reconnecting)) PaneView.Loading(false, 0) else view,
+                        view = if (font == null && view.takesInput) PaneView.Loading(false, 0) else view,
                         hostName = vm.live?.host?.name.orEmpty(),
                         hasScreen = hasScreen,
                         onAction = { action ->
@@ -371,14 +371,7 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
         )
     }
     // Asks before an unsafe paste, and offers a tapped link.
-    GhosttyDialogs(
-        terminalState,
-        containerColor = c.sheet,
-        titleColor = c.text,
-        textColor = c.textSecondary,
-        confirmColor = c.link,
-        dismissColor = c.textSecondary,
-    )
+    GhosttyDialogs(terminalState, confirmColor = c.link, dismissColor = c.textSecondary)
 }
 
 @Composable

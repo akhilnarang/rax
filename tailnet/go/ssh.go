@@ -448,10 +448,15 @@ func dialFirst(ctx context.Context, addrs []string, dial func(context.Context, s
 		err   error
 	}
 	results := make(chan result, len(addrs))
-	started := 0
+	started, pending := 0, 0
+	stagger := time.NewTimer(sshDialStagger)
+	defer stagger.Stop()
+	// Dials the next address, and the one after it sshDialStagger later.
 	start := func() {
 		i := started
 		started++
+		pending++
+		stagger.Reset(sshDialStagger)
 		go func() {
 			conn, err := dial(ctx, addrs[i])
 			if err != nil {
@@ -461,10 +466,7 @@ func dialFirst(ctx context.Context, addrs []string, dial func(context.Context, s
 		}()
 	}
 	start()
-	pending := 1
 	errs := make([]error, len(addrs))
-	stagger := time.NewTimer(sshDialStagger)
-	defer stagger.Stop()
 	for pending > 0 {
 		var next <-chan time.Time
 		if started < len(addrs) {
@@ -487,13 +489,9 @@ func dialFirst(ctx context.Context, addrs []string, dial func(context.Context, s
 			errs[r.index] = r.err
 			if started < len(addrs) {
 				start()
-				pending++
-				stagger.Reset(sshDialStagger)
 			}
 		case <-next:
 			start()
-			pending++
-			stagger.Reset(sshDialStagger)
 		}
 	}
 	for _, err := range errs {

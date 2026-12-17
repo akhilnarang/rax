@@ -37,7 +37,7 @@ MIT, see `LICENSE`), Kotlin bindings for Ghostty's libghostty-vt, with these cha
   band along the top or bottom edge, the terminal scrolls by itself each frame, faster the deeper
   in the band the finger is.
 - `GhosttyTerminalState.pasteText` takes `onPasted`, which runs once the paste went out,
-  `focusTerminal` is public, and `GhosttyDialogs` takes the app's colours.
+  `focusTerminal` is public, and `GhosttyDialogs` takes the colours of its buttons.
 - `build-native.sh` builds the native part, in place of the upstream Gradle plugin, for arm64-v8a
   and x86_64 at API level 29, with `ReleaseFast`.
 - The unit tests run on the JVM against a build of the JNI library for the computer that runs
