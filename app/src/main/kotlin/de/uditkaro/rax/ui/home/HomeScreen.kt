@@ -68,6 +68,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -727,7 +728,8 @@ private fun SessionGroupView(
 private fun TabRowView(tab: TabRow, onOpen: (TabRow) -> Unit, showSession: Boolean) {
     val c = Rax.colors
     RowBase(onClick = { onOpen(tab) }) {
-        ProgramGlyph(tab.tile, behind = tab.behind, height = TAB_TILE)
+        // A row that gets another tab shows that tab's tiles at once.
+        key(tab.tabId) { ProgramGlyph(tab.tile, behind = tab.behind, height = TAB_TILE) }
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -790,7 +792,7 @@ private fun SideTab(tab: TabRow, side: SideList, onOpen: (TabRow) -> Unit, showS
             .background(if (selected) c.control else Color.Transparent)
             .selectable(selected = selected, role = Role.Tab) { onOpen(tab) },
     ) {
-        ProgramGlyph(tab.tile, behind = tab.behind, height = SIDE_TILE)
+        key(tab.tabId) { ProgramGlyph(tab.tile, behind = tab.behind, height = SIDE_TILE) }
         Column(Modifier.weight(1f).then(SideTabText)) {
             TitleLine(tab.title, if (showSession) tab.sessionName else tab.runs)
             if (tab.waiting && tab.detail != null) {

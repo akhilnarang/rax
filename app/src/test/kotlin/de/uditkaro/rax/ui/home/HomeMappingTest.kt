@@ -178,9 +178,9 @@ class HomeMappingTest {
         )
         fun running(name: String) = BlockFacts("s", process = ProcessReport(foreground = process(name)), statusRead = true)
         val blocks = mapOf("a" to running("nvim"), "b" to running("git"), "c" to running("zsh"))
-        val nvim = paneTile(blocks["a"])
-        val git = paneTile(blocks["b"])
-        val zsh = paneTile(blocks["c"])
+        val nvim = paneTile("a", blocks["a"])
+        val git = paneTile("b", blocks["b"])
+        val zsh = paneTile("c", blocks["c"])
         assertEquals(3, setOf(nvim, git, zsh).size)
 
         val row = tabRow(r, "h", "s", "s", window, 0, blocks)!!

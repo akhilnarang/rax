@@ -93,7 +93,10 @@ light rim inside the edge and a faint dark line around it (`drawTile` in `Progra
 A tab with more than one pane shows a stack of tiles, as Rex's vertical tabs do: the pane the tab
 opens in front, and up to two of its other panes behind it. Each tile behind is five sixths the
 size of the one in front of it, and its top shows a sixth of that tile's height above it. The
-stack is centred where a single tile would be, so a row keeps its height.
+stack is centred where a single tile would be, so a row keeps its height. When a tab's tiles
+change, as when another pane comes to the front, each tile moves to its new place in 180 ms while
+the old stack fades into the new one. The terminal's top bar does the same when it changes to
+another tab. A row on Home that gets another tab shows that tab's tiles at once.
 
 A bottom sheet is a `RaxSheet`. It keeps the screen behind it dimmed while the user drags it, and
 the dim fades only when the sheet leaves. Material's own sheet drops its dim as soon as a drag

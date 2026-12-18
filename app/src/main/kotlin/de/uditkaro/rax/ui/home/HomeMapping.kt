@@ -401,11 +401,11 @@ private fun sshProblemText(r: Resources, problem: Problem.Ssh, host: Host, viaTa
 /** The longest detail from the computer that a problem line shows, so that a long error stays a few lines tall. */
 private const val DETAIL_MAX = 160
 
-/** The tile of a pane with [facts]. */
-fun paneTile(facts: BlockFacts?): PaneTile {
+/** The tile of [pane], which has [facts]. */
+fun paneTile(pane: String?, facts: BlockFacts?): PaneTile {
     val program = facts?.programName
     val app = facts?.app
-    return PaneTile(programKind(program, facts), app?.let(::appName) ?: program.orEmpty(), programIcon(app, facts?.process))
+    return PaneTile(pane, programKind(program, facts), app?.let(::appName) ?: program.orEmpty(), programIcon(app, facts?.process))
 }
 
 /** The first pane of [window] whose program waits for the user, or null. */
@@ -434,7 +434,7 @@ fun tabRow(
     val paneId = pane ?: tabPane(window, blocks)
     val facts = paneId?.let { blocks[it] }
     val program = facts?.programName
-    val tile = paneTile(facts)
+    val tile = paneTile(paneId, facts)
     val customLabel = window.label?.takeIf { it.isNotBlank() && !defaultWindowLabel.matches(it) }
     val agentName = facts?.app?.let(::appName)
     val title = customLabel
@@ -466,7 +466,7 @@ fun tabRow(
         detail = detail,
         runs = runs,
         tile = tile,
-        behind = window.blocks.filter { it.isTerminal && it.id != null && it.id != paneId }.map { paneTile(blocks[it.id]) },
+        behind = window.blocks.filter { it.isTerminal && it.id != null && it.id != paneId }.map { paneTile(it.id, blocks[it.id]) },
         waiting = waiting != null,
         waitingSince = waiting?.updatedAt?.let { runCatching { OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull() },
         working = waiting == null && working != null,
