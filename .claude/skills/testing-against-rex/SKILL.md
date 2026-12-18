@@ -59,6 +59,8 @@ so the Go tests cover passwords with an SSH server in the test.
 - Rax's minimum is Android 10. The AVD `Rax_API_29` (Google APIs, arm64) is that version. The
   emulator gives old images a graphics path they cannot use, and their display service crashes in a
   loop, so start it with `-gpu swiftshader_indirect -feature -GuestAngle`.
+- The AVD `Rax_Tablet_API_37` is a tablet on Android 17. Start it with `-no-window -gpu host`.
+  Started without them, its system server crashed in a loop and it did not finish booting.
 - Install the debug build (`de.uditkaro.rax.debug`). It sits next to a release build, with its own
   data.
 - To drive the UI from a script, dump the view tree with `adb shell uiautomator dump`, find a node
@@ -85,6 +87,9 @@ so the Go tests cover passwords with an SSH server in the test.
 - Start the isolated server with `HOME` set to a demo directory under `/private/tmp`, with a
   `.zshrc` that sets a plain prompt. Directories then show as `~/code/...`, and no real paths or
   names appear. Set `REX_BIN` too, because the script finds Rex through `$HOME`.
+- Rex starts a pane's shell as a login shell, which reads the user's own startup files. Start each
+  pane with `--shell=none -- env HOME=<demo home> /bin/zsh`, or with its program in place of zsh,
+  so the pane has the demo prompt.
 - A program makes its tab wait for the user by printing OSC 7501 with `state=blocked` (see
   `docs/rex-protocol.md`).
 - Real agents in a pane need care, because they act on the computer and on Rex. Start them with
@@ -94,9 +99,12 @@ so the Go tests cover passwords with an SSH server in the test.
   the user's own Rex. Claude Code with `--setting-sources project --permission-mode default` skips
   the user's hooks and stops at permission prompts. After the run, check that `rex ls` against
   the user's server shows the same labels as before.
+- Start an agent in a pane that is on screen in Rax, so the program gets the theme's colours when
+  it asks for them. An alias for the agent in the demo `.zshrc` keeps the typed command short. An
+  agent can rename its session, so check the labels before the screenshot.
 - For a clean status bar, use SystemUI demo mode: `settings put global sysui_demo_allowed 1`, then
   `am broadcast -a com.android.systemui.demo -e command <cmd>` with `enter`, `clock -e hhmm 0941`,
   `notifications -e visible false` and `network -e mobile hide`. The emulator's "no screen lock"
   notification still shows a shield, so snooze it with `cmd notification snooze`.
 - Encode with `cwebp -resize 720 0 -q 90 -m 6 -sharp_yuv`. Terminal text stays sharp, and each file
-  is about 25 to 90 KB.
+  is about 25 to 90 KB. Tablet screenshots are 1600 wide.
