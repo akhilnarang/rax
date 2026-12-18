@@ -19,6 +19,12 @@ Rax is a beautiful Android client for [Rex](https://www.superlogical.com/rex).
   <img src="docs/screenshots/keyboard.webp" width="260" alt="Typing to Codex with the keyboard and the extra key row">
 </p>
 
+<p>
+  <img src="docs/screenshots/tablet-home.webp" width="780" alt="On a tablet, the session list next to a tab split in three: Claude Code asking for permission, an editor and a shell">
+  <img src="docs/screenshots/tablet-terminal.webp" width="780" alt="The same tab with the list hidden, so its panes fill the screen">
+  <img src="docs/screenshots/tablet-codex.webp" width="780" alt="On a tablet, the session list next to Codex and a Python pane">
+</p>
+
 ## Install
 
 Download the latest APK from the [Releases page](https://github.com/uditkarode/rax/releases).
@@ -35,5 +41,5 @@ Rax is built with:
 - [Simple Icons](https://simpleicons.org), [Lobe Icons](https://github.com/lobehub/lobe-icons), and the respective projects for program logos
 - Rex for the color themes, the protocol, the everything
 
-The idea for Rax came from [RexPocket](https://github.com/leizhiyuan/rexpocket).
+The idea for Rax came from [RexPocket](https://github.com/leizhiyuan/rexpocket).  
 You can read all the open-source licenses in **Settings → Acknowledgements**.
