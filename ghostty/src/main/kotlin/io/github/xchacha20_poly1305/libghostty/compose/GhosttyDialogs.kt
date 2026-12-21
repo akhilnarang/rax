@@ -11,6 +11,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import io.github.xchacha20_poly1305.libghostty.R
@@ -74,7 +75,7 @@ public fun GhosttyDialogs(
 
         is GhosttyTerminalState.DialogRequest.LinkMenu -> AlertDialog(
             onDismissRequest = { state.dialogRequest = null },
-            title = { Text(request.url) },
+            title = { Text(request.url, maxLines = 3, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column {
                     LinkMenuItem(stringResource(R.string.ghostty_open_link), confirmColor) {
