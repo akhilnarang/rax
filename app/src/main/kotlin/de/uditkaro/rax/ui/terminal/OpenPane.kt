@@ -398,7 +398,8 @@ class OpenPane internal constructor(
         if (this.shown == shown) return
         this.shown = shown
         if (!shown) {
-            ownership.release(blockId)
+            // The desktop gets its size back a moment later, so a quick switch back does not rewrap twice.
+            ownership.releaseSoon(blockId)
         } else if (paused) {
             paused = false
             start(restart = true)

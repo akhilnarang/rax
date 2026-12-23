@@ -6,6 +6,7 @@ import de.uditkaro.rax.rex.RexException
 import de.uditkaro.rax.rex.RexHost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -33,16 +34,36 @@ internal class PaneOwnership(
     private val owned = LinkedHashMap<String, Owned>()
     private var syncing = false
 
+    /** Releases that wait for [SWITCH_RELEASE_MS], by pane. */
+    private val releasing = HashMap<String, Job>()
+
     /** This device should size [blockId] from now on. */
     fun want(blockId: String) {
+        releasing.remove(blockId)?.cancel()
         wanted += blockId
         sync()
     }
 
     /** This device should no longer size [blockId]. */
     fun release(blockId: String) {
+        releasing.remove(blockId)?.cancel()
         wanted -= blockId
         sync()
+    }
+
+    /**
+     * Releases [blockId] in [SWITCH_RELEASE_MS], unless [want] asks for it before. The user switched to another pane
+     * and may come straight back: a release and a take change the pane's columns twice, and the emulator that stays
+     * open rewraps its whole scrollback each time.
+     */
+    fun releaseSoon(blockId: String) {
+        if (blockId !in wanted || blockId in releasing) return
+        releasing[blockId] = scope.launch(Dispatchers.Main) {
+            delay(SWITCH_RELEASE_MS)
+            releasing.remove(blockId)
+            wanted -= blockId
+            sync()
+        }
     }
 
     /** Looks in [st] for panes this device owned and lost. Call with each state of the host. */
@@ -60,6 +81,7 @@ internal class PaneOwnership(
         for (pane in taken) {
             owned.remove(pane)
             wanted.remove(pane)
+            releasing.remove(pane)?.cancel()
             onTaken(pane)
         }
     }
@@ -127,6 +149,9 @@ internal class PaneOwnership(
 
         /** How long to wait before an ownership change whose answer was lost goes out again. */
         const val RETRY_MS = 1_000L
+
+        /** How long a pane the user switched away from stays this device's, so a quick switch back changes no size. */
+        const val SWITCH_RELEASE_MS = 5_000L
     }
 }
 

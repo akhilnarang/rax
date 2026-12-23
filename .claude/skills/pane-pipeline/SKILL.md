@@ -168,7 +168,10 @@ A screen keeps up to 4 panes open (`openPanes`): the ones it shows, then the pan
 pane that is open but not shown keeps the stream and emulator it has, so switching back to it shows
 it at once, with no new snapshot, as Rex.app's own windows do. It starts no stream, also after the
 screen was out of sight, so it takes no bandwidth from the shown pane while that one loads. Only
-the shown panes are owned, and only they count for the alerts. A pane that is not shown keeps Rex's size
+the shown panes count for the alerts. A pane the user switched away from stays owned for 5 s
+(`PaneOwnership.releaseSoon`), and is released then: a release and a take each change its columns, and
+its emulator rewraps the whole scrollback each time, so a quick switch back changes no size. Screens
+that leave or go out of sight release at once. A pane that is not shown keeps Rex's size
 until it shows and the view sends the phone's. A new snapshot is still needed after the screen
 closes, and after it was out of sight for 30 s, when every open pane's stream ends.
 
