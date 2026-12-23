@@ -1,5 +1,6 @@
 package io.github.xchacha20_poly1305.libghostty
 
+import io.github.xchacha20_poly1305.libghostty.GhosttyTerminalSession.Companion.FEED_CHUNK_BYTES
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -14,6 +15,7 @@ import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -338,6 +340,55 @@ class GhosttyTerminalSessionTest {
             val output = "x".repeat(64 * 1024 - 3) + "\u001b]2;split title\u0007"
             session.feed(output)
             assertEquals("split title", session.title.value)
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun aFrameWaitsForAFewPartsOfLongOutputAtMost() {
+        // Each part of the output ends with a device attributes query, so the transport gets one reply per part
+        // parsed, as soon as feedOutput lets go of the terminal after it.
+        val partsParsed = AtomicInteger()
+        val transport = object : GhosttyTerminalSession.Transport {
+            override fun sendInput(data: ByteArray) {
+                partsParsed.incrementAndGet()
+            }
+
+            override fun sendResize(columns: Int, rows: Int, widthPixels: Int, heightPixels: Int) {}
+
+            override fun close() {}
+        }
+        val query = "\u001b[c"
+        val line = "\u001b[32mbuild\u001b[0m step ${"x".repeat(100)}\r\n"
+        val part = line.repeat((FEED_CHUNK_BYTES - query.length) / line.length).let {
+            it + " ".repeat(FEED_CHUNK_BYTES - query.length - it.length) + query
+        }.encodeToByteArray()
+        assertEquals(FEED_CHUNK_BYTES, part.size)
+        val parts = 512
+        val output = ByteArray(part.size * parts)
+        repeat(parts) { part.copyInto(output, it * part.size) }
+        val session = GhosttyTerminalSession(GhosttyTerminalSession.Options(columns = 120, rows = 40))
+        session.transport = transport
+        try {
+            val feeder = thread { session.feedOutput(output) }
+            // The longest a frame waited for the terminal, in parts parsed meanwhile.
+            var longestWait = 0
+            var frames = 0
+            while (feeder.isAlive) {
+                Thread.sleep(1)
+                val before = partsParsed.get()
+                val during = session.withTerminal { partsParsed.get() } ?: break
+                longestWait = maxOf(longestWait, during - before)
+                frames++
+            }
+            feeder.join()
+            assertEquals(parts, partsParsed.get())
+            assertTrue(frames > 10, "only $frames frames ran during the output")
+            // A frame waits for the part being parsed when it asks, and the replies lag the parts. The margin is for a
+            // busy machine that pauses the frame's thread between counting and asking. Without a fair lock, frames
+            // waited while tens or hundreds of parts were parsed.
+            assertTrue(longestWait <= 16, "a frame waited while $longestWait parts were parsed")
         } finally {
             session.close()
         }

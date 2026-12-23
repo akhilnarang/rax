@@ -8,6 +8,8 @@ import java.net.URISyntaxException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
@@ -79,7 +81,8 @@ public class GhosttyTerminalSession private constructor(
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val repliesToProgram = options.repliesToProgram
 
-    private val terminalAccess = Any()
+    // Fair, so a thread that waits gets the terminal before feedOutput takes it again for the next part of a long run.
+    private val terminalAccess = ReentrantLock(true)
     private val outputDispatchPending = AtomicBoolean(false)
     private val outputDispatchScheduled = AtomicBoolean(false)
 
@@ -105,7 +108,7 @@ public class GhosttyTerminalSession private constructor(
      * Runs [block] with the terminal, holding it against other threads, such as one in [feedOutput]; returns null once
      * the session is closed. While [isResizing], a resize holds the terminal, and the call waits until it is done.
      */
-    public fun <T> withTerminal(block: (GhosttyTerminal) -> T): T? = synchronized(terminalAccess) {
+    public fun <T> withTerminal(block: (GhosttyTerminal) -> T): T? = terminalAccess.withLock {
         if (handle == 0L) {
             null
         } else {
@@ -113,7 +116,7 @@ public class GhosttyTerminalSession private constructor(
         }
     }
 
-    private inline fun <T> withHandle(block: (Long) -> T): T? = synchronized(terminalAccess) {
+    private inline fun <T> withHandle(block: (Long) -> T): T? = terminalAccess.withLock {
         if (handle == 0L) {
             null
         } else {
@@ -707,7 +710,7 @@ public class GhosttyTerminalSession private constructor(
         }
         private val RESIZE_SEND_DEBOUNCE = 100.milliseconds
         private val SIZE_WAIT = 500.milliseconds
-        private const val FEED_CHUNK_BYTES = 64 * 1024
+        internal const val FEED_CHUNK_BYTES = 64 * 1024
 
         /** OSC 7 reports a `file://host/path` URL; anything else is shown as is. */
         private fun pwdToPath(raw: String): String? {
