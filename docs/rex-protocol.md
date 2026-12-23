@@ -85,7 +85,10 @@ Error: invalid --extra-listen "http://127.0.0.1:7298": rex server run: --extra-l
 - The client must ask for the subprotocol. Without `rex.control.v1` the server closes with 1002.
 - Compression: when the client offers `permessage-deflate`, the server answers
   `permessage-deflate; client_no_context_takeover; server_no_context_takeover`. It also works with no compression.
-  Data connections are not compressed **(server doc)**. Send the hello uncompressed, because it can carry the reconnect token **(server doc)**.
+  Data connections are not compressed **(server doc)**, but Rex 0.1.0-snapshot.2756 and 1.0.2-snapshot.3223 did
+  negotiate `permessage-deflate` on `/api/data` when offered, and OkHttp offers it: a 16.5 MB stream took 589 KB
+  on the wire, and a 128 MB snapshot that was mostly image pixels 7.8 MB **(observed)**. Send the hello uncompressed,
+  because it can carry the reconnect token **(server doc)**.
 - `Origin`: if the request has an `Origin` header, it must match the `Host` header, or the server answers 403.
   Without `Origin` the upgrade succeeds. OkHttp sends no `Origin` by default. `--websocket-origin-pattern` allows more origins.
 - `Host` is not checked. `Host: 10.0.2.2:7297` against a listener bound to 127.0.0.1 is accepted.
@@ -514,10 +517,20 @@ then records until tag 6:
 | 30 000 lines of scrollback, alternate screen on | `1 2 3 2 3 7 5 4 3×50 4 6` | 233 735 bytes over 4 WebSocket messages |
 
 Tag names, from Ghostty's `src/terminal/snapshot/record.zig`: 1 TERMINAL, 2 SCREEN, 3 PAGE,
-4 HISTORY, 5 READY, 6 FINISH, 7 CONTINUATION. A snapshot is TERMINAL, then a SCREEN with its PAGE
-records for each screen, CONTINUATION, READY, a HISTORY with its PAGE records for each screen, and
-FINISH. The payload layouts are in Ghostty's `src/terminal/snapshot/snapshot.ksy`. The first in-band
-`resize` message starts at the byte after FINISH.
+4 HISTORY, 5 READY, 6 FINISH, 7 CONTINUATION, 8 KITTY_IMAGE_STORAGE, 9 KITTY_IMAGE_PAYLOAD,
+10 KITTY_IMAGE_PAGE_PLACEMENTS. A snapshot is TERMINAL, then a SCREEN with its PAGE records for each
+screen, CONTINUATION, READY, a HISTORY with its PAGE records for each screen, and FINISH. Kitty
+graphics add the image records, and the images' pixels, uncompressed, come after READY. The payload
+layouts are in Ghostty's `src/terminal/snapshot/snapshot.ksy`. The first in-band `resize` message
+starts at the byte after FINISH.
+
+READY comes once the screens are in, so a terminal restored that far can be shown, and the
+scrollback and the pixels behind it can be added as they arrive (Ghostty's `snapshot.Decoder`).
+Rax does that (`StreamPart.Snapshot` and `StreamPart.History`). In a pane with long scrollback
+READY is a small part of the snapshot: 459 KB of 30.6 MB in one with 100 000 lines of truecolour
+text, and 102 KB of 128 MB in one that held 22 images **(observed)**. Rex keeps about 64 MiB of
+scrollback per terminal **(server doc)**, and on top of it up to about 128 MiB of image pixels per
+screen, which `clear` does not remove **(observed)**.
 
 Decoding the payloads needs libghostty-vt at the version the server uses. Upstream calls snapshot v1
 not binary-stable, and it has changed without a version bump (third-party reports). The server's
@@ -525,7 +538,7 @@ libghostty Go module version is in its build info (section 10). For Android:
 
 - SagerNet/libghostty-android exposes GHOSTSNP restore (public PR "expose GHOSTSNP terminal snapshots").
 - The existing client feeds the snapshot to `io.github.sagernet:libghostty-android:0.1.0-alpha02` **(existing client only)**.
-- Rax's `:ghostty` decodes it with Ghostty's `snapshot.decode` at Ghostty `58deb5f` (libghostty-vt
+- Rax's `:ghostty` decodes it with Ghostty's `snapshot.Decoder` at Ghostty `58deb5f` (libghostty-vt
   1.1.0), which reads the snapshots of Rex 1.0.1 (libghostty `5bbe1d0`) and of Rex 0.0.1793890641
   (libghostty `df1957c`). `GhosttySnapshotTest` restores one from Rex 1.0.1.
 

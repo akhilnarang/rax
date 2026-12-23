@@ -26,11 +26,22 @@ can switch panes. A wide screen shows every pane of the tab at once (see "A wide
 
 ## Starting a stream
 
-1. `Event.Loading(bytes)` arrives while the snapshot downloads. A pane with long scrollback can
-   send tens of megabytes, and `GhosttyTerminalSession.restore` decodes a snapshot only in one
-   piece, so the whole snapshot must arrive first.
-2. `Event.Started(snapshot)`: `GhosttyTerminalSession.restore` decodes it. It returns null when
-   `:ghostty` cannot read Rex's snapshot format (see `terminal-rendering`). Rax then asks Rex
+1. `Event.Loading(bytes)` arrives while the start of the snapshot downloads. `StreamParser` keeps
+   the snapshot only up to its READY record, which comes once the screens are in. A pane with long
+   scrollback or Kitty images can send a hundred megabytes and more, nearly all of it after READY.
+2. `Event.Started(snapshot)`: `GhosttyTerminalSession.restoreReady` decodes the part up to READY,
+   and the emulator shows the screen. The rest of the snapshot follows in `Event.History` parts,
+   which `feedHistory` adds as scrollback, newest first, up to `RESTORED_SCROLLBACK_BYTES` (16 MiB)
+   in `OpenPane`. The parser never keeps those parts, so neither the heap nor native memory holds
+   the whole snapshot. Meanwhile the pane is `PaneView.LoadingHistory`: live and taking keys, with
+   "Loading scrollback…" and the size so far in a card at the top. The pane's output comes after
+   the snapshot in the stream, so what the user types shows once the scrollback is in. The
+   emulator must keep its width until then, because Ghostty drops history pages made for another
+   width, and it does: its size changes only where the stream says, after the snapshot. A
+   snapshot without READY before FINISH comes whole and goes to `restore`. A head larger than
+   128 MiB, or a snapshot Rax cannot read that is larger, is skipped to its end, and none of its
+   bytes reach the emulator. `restoreReady` returns null when `:ghostty` cannot read Rex's snapshot
+   format (see `terminal-rendering`). Rax then asks Rex
    for the pane's `size` and for the screen as escape sequences: the pane's `format` method with
    `format: vt` and the `extra_*` flags except the palette, which comes from the phone's theme.
    A long screen comes in parts, read with `blob_read`. Rax reads the size again after the

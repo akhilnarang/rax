@@ -8,7 +8,11 @@ MIT, see `LICENSE`), Kotlin bindings for Ghostty's libghostty-vt, with these cha
   targets are removed, the `expect`/`actual` pairs are plain Android code, and the strings are
   Android resources in English.
 - `GhosttyTerminalSession.restore` restores a session from a GHOSTSNP snapshot with Ghostty's
-  `snapshot.decode` (`Session.restore` in `native/src/Session.zig`).
+  `snapshot.Decoder` (`Session.restore` in `native/src/Session.zig`). `restoreReady` takes the
+  snapshot up to its READY record, so the screen shows before the scrollback, and `feedHistory`
+  adds the scrollback as it arrives, one history page at a time. The snapshot comes in parts and
+  is joined in native memory, never in one Java array. `Options.restoredScrollbackBytes` replaces
+  the snapshot's scrollback limit, and the newest history stays.
 - The scrollback is kept compressed. Each write runs one step of Ghostty's incremental
   compression while the terminal reports work for it (`Session.compressHistory`), because the
   bridge has no idle timer like Ghostty's renderer.
@@ -80,11 +84,12 @@ The build needs Zig at `minimum_zig_version` in `native/build.zig.zon`. Gradle r
 
 1. Put the new commit in `GHOSTTY_COMMIT` and make sure that the patches still apply.
 2. Run `./gradlew :ghostty:testDebugUnitTest`. `GhosttySnapshotTest` restores
-   `src/test/resources/rex-snapshot.ghostsnp`, a snapshot that Rex sent.
-3. When Rex's libghostty changes (`docs/rex-schema/deps.txt`), capture a new snapshot: run
-   `src/test/resources/rex-snapshot.sh` in a session on the isolated server, save the pane's
-   stream with `tools/rex-probe/stream.py`, and keep the bytes up to the end that
-   `tools/rex-probe/ghostsnp.py` prints.
+   `src/test/resources/rex-snapshot.ghostsnp` and `rex-snapshot-history.ghostsnp`, snapshots that
+   Rex sent. The second has four history pages, so it restores in steps.
+3. When Rex's libghostty changes (`docs/rex-schema/deps.txt`), capture new snapshots: run
+   `src/test/resources/rex-snapshot.sh` and `rex-snapshot-history.sh` in sessions on the isolated
+   server, save each pane's stream with `tools/rex-probe/stream.py`, and keep the bytes up to the
+   end that `tools/rex-probe/ghostsnp.py` prints.
 
 ## Take upstream changes
 

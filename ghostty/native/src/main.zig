@@ -226,13 +226,14 @@ const natives = struct {
     pub fn nativeRestore(
         env: *jni.Env,
         _: jni.Object,
-        snapshot_bytes: jni.ByteArray,
+        snapshot_parts: jni.ByteArrays,
         xtversion: jni.String,
         terminfo_name: jni.String,
         callbacks: CallbacksRef,
+        max_scrollback_bytes: i64,
     ) i64 {
-        if (snapshot_bytes == null) return 0;
-        const bytes = env.byteArrayAlloc(alloc, snapshot_bytes) catch return 0;
+        if (snapshot_parts == null) return 0;
+        const bytes = env.byteArraysAlloc(alloc, snapshot_parts) catch return 0;
         defer alloc.free(bytes);
         const version: ?[:0]u8 = if (xtversion != null) env.stringAlloc(alloc, xtversion) catch return 0 else null;
         defer if (version) |v| alloc.free(v);
@@ -243,12 +244,39 @@ const natives = struct {
         const s = Session.restore(alloc, @ptrCast(callbacks_ref), .{
             .xtversion = version orelse "",
             .terminfo_name = terminfo,
+            .max_scrollback_bytes = if (max_scrollback_bytes > 0) @intCast(max_scrollback_bytes) else null,
         }, bytes) catch |err| {
             std.log.warn("failed to restore terminal snapshot: {t}", .{err});
             if (callbacks_ref != null) env.call("DeleteGlobalRef", .{callbacks_ref});
             return 0;
         };
         return @intCast(@intFromPtr(s));
+    }
+
+    /// Takes more of a restored snapshot's records after READY; returns the
+    /// history state as `nativeHistoryState` does.
+    pub fn nativeFeedHistory(
+        env: *jni.Env,
+        _: jni.Object,
+        handle: i64,
+        data: jni.ByteArray,
+        offset: jni.Int,
+        length: jni.Int,
+    ) jni.Int {
+        const s = session(handle);
+        const array_len = env.call("GetArrayLength", .{data});
+        if (offset < 0 or length < 0 or offset > array_len - length) return s.historyState();
+        if (length > 0) {
+            if (s.historySpace(@intCast(length))) |space| {
+                env.call("GetByteArrayRegion", .{ data, offset, length, space.ptr });
+                s.stepHistory();
+            }
+        }
+        return s.historyState();
+    }
+
+    pub fn nativeHistoryState(_: *jni.Env, _: jni.Object, handle: i64) jni.Int {
+        return session(handle).historyState();
     }
 
     pub fn nativeFree(env: *jni.Env, _: jni.Object, handle: i64) void {

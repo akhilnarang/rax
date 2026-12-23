@@ -8,8 +8,18 @@ import kotlinx.serialization.json.jsonPrimitive
 
 /** What a terminal data stream carries, split into the parts the app acts on. */
 sealed interface StreamPart {
-    /** The terminal's state when the stream began, as libghostty's GHOSTSNP snapshot; null if the stream had none. */
-    class Snapshot(val bytes: ByteArray?) : StreamPart
+    /**
+     * The terminal's state when the stream began, as libghostty's GHOSTSNP snapshot in [parts], to be joined in order;
+     * null if the stream had none, or had one Rax cannot read. Unless it is [complete], the parts reach the snapshot's
+     * READY record, which comes once the screens are in, and the scrollback follows in [History] parts. Scrollback
+     * can be as large as Rex keeps, a hundred megabytes and more, so the screen comes first and the rest is never
+     * held in one piece.
+     */
+    class Snapshot(val parts: List<ByteArray>?, val complete: Boolean = true) : StreamPart {
+        val size: Int get() = parts?.sumOf { it.size } ?: 0
+    }
+    /** More of a snapshot that was not [Snapshot.complete], in order. The [last] one ends with the snapshot. */
+    class History(val bytes: ByteArray, val last: Boolean) : StreamPart
     /** Program output, to feed to the emulator in order. */
     class Output(val bytes: ByteArray) : StreamPart
     /** The terminal's size changed at this point in the stream. [owner] is the client whose size it is. */
@@ -31,10 +41,21 @@ class StreamParser(nonce: Long) {
     private val skip = IntArray(256) { prefix.size }.also { table ->
         for (k in 0 until prefix.size - 1) table[prefix[k].toInt() and 0xFF] = prefix.size - 1 - k
     }
-    private var readingSnapshot = true
+    private enum class Phase {
+        /** The snapshot up to READY, kept in [blocks]. */
+        Head,
+        /** The snapshot's records after READY, handed on as they come. */
+        History,
+        /** The rest of a snapshot Rax does not take, read only to find its end. */
+        Skip,
+        /** A snapshot whose records Rax cannot read, until Rex's first message. */
+        SkipToMessage,
+        Output,
+    }
+    private var phase = Phase.Head
     /**
-     * The stream's bytes until the snapshot ends, in blocks of [BLOCK] bytes, so taking in more
-     * never copies what came before. A snapshot can be as large as Rex's scrollback.
+     * The stream's bytes until READY, in blocks of [BLOCK] bytes, so taking in more never copies
+     * what came before.
      */
     private val blocks = ArrayList<ByteArray?>()
     private var snapLength = 0
@@ -45,6 +66,12 @@ class StreamParser(nonce: Long) {
     /** The search for Rex's first message in the bytes so far goes on from this offset. */
     private var searched = 0
 
+    /** Of the record that [Phase.History] and [Phase.Skip] are in: its header so far, and the payload still to come. */
+    private val recordHeader = ByteArray(RECORD_HEADER)
+    private var headerFill = 0
+    private var payloadLeft = 0L
+    private var lastRecord = false
+
     /** How many bytes of [prefix] the output so far ends with. Bytes of an earlier piece that match are not handed on yet. */
     private var matched = 0
     private var inBody = false
@@ -53,24 +80,102 @@ class StreamParser(nonce: Long) {
 
     fun feed(bytes: ByteArray): List<StreamPart> {
         val parts = ArrayList<StreamPart>(2)
-        if (readingSnapshot) {
+        if (phase == Phase.Head) {
             append(bytes)
             val end = findEnd() ?: return parts
-            readingSnapshot = false
-            parts += StreamPart.Snapshot(end.snapshot)
-            var i = end.output
+            parts += StreamPart.Snapshot(end.snapshot, complete = end.snapshot == null || end.next == Phase.Output)
+            phase = end.next
+            var i = end.rest
             while (i < snapLength) {
                 val at = i and (BLOCK - 1)
                 val n = minOf(BLOCK - at, snapLength - i)
-                scan(blocks[i ushr BLOCK_SHIFT]!!, at, at + n, parts)
+                take(blocks[i ushr BLOCK_SHIFT]!!, at, at + n, parts)
                 i += n
             }
             blocks.clear()
             snapLength = 0
         } else {
-            scan(bytes, 0, bytes.size, parts)
+            take(bytes, 0, bytes.size, parts)
         }
         return parts
+    }
+
+    /** Takes the stream's bytes in [bytes] from [from] up to [to] after the snapshot's head. */
+    private fun take(bytes: ByteArray, from: Int, to: Int, parts: MutableList<StreamPart>) {
+        var i = from
+        if (phase == Phase.History || phase == Phase.Skip) {
+            val history = phase == Phase.History
+            val end = records(bytes, i, to)
+            val stop = if (end < 0) to else end
+            if (history && (stop > i || end >= 0)) parts += StreamPart.History(slice(bytes, i, stop), last = end >= 0)
+            if (end < 0) return
+            if (phase != Phase.SkipToMessage) phase = Phase.Output
+            i = end
+        }
+        if (phase == Phase.SkipToMessage) {
+            i = skipToMessage(bytes, i, to)
+            if (i < 0) return
+            phase = Phase.Output
+        }
+        scan(bytes, i, to, parts)
+    }
+
+    /**
+     * Walks the snapshot's records in [bytes] from [from] up to [to]. Returns the offset after FINISH, or -1 when the
+     * snapshot goes on. A record too large for any snapshot means Rax lost its place, and the walk turns into a search
+     * for Rex's first message ([Phase.SkipToMessage]), whose offset it returns.
+     */
+    private fun records(bytes: ByteArray, from: Int, to: Int): Int {
+        var i = from
+        while (i < to) {
+            if (headerFill < RECORD_HEADER) {
+                val n = minOf(RECORD_HEADER - headerFill, to - i)
+                bytes.copyInto(recordHeader, headerFill, i, i + n)
+                headerFill += n
+                i += n
+                if (headerFill < RECORD_HEADER) break
+                val tag = (recordHeader[0].toInt() and 0xFF) or ((recordHeader[1].toInt() and 0xFF) shl 8)
+                payloadLeft = (0 until 4).fold(0L) { acc, k -> acc or ((recordHeader[2 + k].toLong() and 0xFF) shl (8 * k)) }
+                lastRecord = tag == FINISH
+                if (payloadLeft > MAX_SNAPSHOT) {
+                    phase = Phase.SkipToMessage
+                    return i
+                }
+            }
+            val n = minOf(payloadLeft, (to - i).toLong()).toInt()
+            i += n
+            payloadLeft -= n
+            if (payloadLeft == 0L) {
+                headerFill = 0
+                if (lastRecord) return i
+            }
+        }
+        return -1
+    }
+
+    /** How many bytes of [prefix] the skipped bytes so far end with. */
+    private var skipMatched = 0
+
+    /**
+     * Drops the bytes in [bytes] from [from] up to [to] until Rex's first message starts. Returns the offset after its
+     * prefix, with the message's body to read next, or -1 when it has not come yet.
+     */
+    private fun skipToMessage(bytes: ByteArray, from: Int, to: Int): Int {
+        for (i in from until to) {
+            val b = bytes[i]
+            // ESC starts the prefix and appears in it nowhere else, so a mismatch can only start over.
+            skipMatched = when {
+                b == prefix[skipMatched] -> skipMatched + 1
+                b == ESC -> 1
+                else -> 0
+            }
+            if (skipMatched == prefix.size) {
+                skipMatched = 0
+                inBody = true
+                return i + 1
+            }
+        }
+        return -1
     }
 
     private fun append(bytes: ByteArray) {
@@ -94,17 +199,21 @@ class StreamParser(nonce: Long) {
             ((byteAt(at + 2).toLong() and 0xFF) shl 16) or ((byteAt(at + 3).toLong() and 0xFF) shl 24)
 
     /**
-     * The bytes before [end], as one array. Each block is let go once it is copied, unless bytes after [end] are
-     * in it, so a large snapshot is not held twice.
+     * The bytes before [end], as the blocks they are in. A block that bytes after [end] are in goes as a copy of its
+     * first part, and stays for the output; the others go as they are.
      */
-    private fun firstBytes(end: Int): ByteArray {
-        val out = ByteArray(end)
+    private fun firstBlocks(end: Int): List<ByteArray> {
+        val out = ArrayList<ByteArray>((end + BLOCK - 1) ushr BLOCK_SHIFT)
         var i = 0
         while (i < end) {
             val k = i ushr BLOCK_SHIFT
             val n = minOf(BLOCK, end - i)
-            blocks[k]!!.copyInto(out, i, 0, n)
-            if (n == BLOCK) blocks[k] = null
+            if (n == BLOCK) {
+                out += blocks[k]!!
+                blocks[k] = null
+            } else {
+                out += blocks[k]!!.copyOf(n)
+            }
             i += n
         }
         return out
@@ -178,31 +287,42 @@ class StreamParser(nonce: Long) {
     private fun slice(bytes: ByteArray, from: Int, to: Int): ByteArray =
         if (from == 0 && to == bytes.size) bytes else bytes.copyOfRange(from, to)
 
-    private class End(val snapshot: ByteArray?, val output: Int)
+    /** The snapshot as far as Rax keeps it, where the bytes after it start, and how they are read. */
+    private class End(val snapshot: List<ByteArray>?, val rest: Int, val next: Phase)
 
     /**
-     * Finds where the snapshot ends: after its FINISH record, or at Rex's first message, which comes
-     * right after the snapshot. Rex's message marks the end when the version or the records are
-     * ones Rax cannot read, or when it arrives before the records end. A snapshot found that way is
-     * dropped, and so is one larger than [MAX_SNAPSHOT]. Returns null while the end has not arrived.
+     * Finds where the snapshot's head ends: after its READY record, with the scrollback to come, or after FINISH. When
+     * the version or the records are ones Rax cannot read, Rex's first message, which comes right after the snapshot,
+     * marks its end, and the snapshot is dropped. So is a head larger than [MAX_SNAPSHOT], and the rest of the
+     * snapshot is skipped. Returns null while the end has not arrived.
      */
     private fun findEnd(): End? {
         val head = minOf(snapLength, MAGIC.size)
-        for (k in 0 until head) if (byteAt(k) != MAGIC[k]) return End(null, 0)
+        for (k in 0 until head) if (byteAt(k) != MAGIC[k]) return End(null, 0, Phase.Output)
         if (framingKnown) {
-            val finish = walk()
-            if (finish == BAD) framingKnown = false else if (finish != null) return End(firstBytes(finish), finish)
+            when (val end = walk()) {
+                BAD -> framingKnown = false
+                TOO_LARGE -> return End(null, cursor, Phase.Skip)
+                null -> {}
+                else -> return if (lastRecord) {
+                    End(firstBlocks(end), end, Phase.Output)
+                } else {
+                    End(firstBlocks(end), end, Phase.History)
+                }
+            }
         }
         val marker = findMarker()
-        if (marker >= 0) return End(null, marker)
-        if (snapLength > MAX_SNAPSHOT) return End(null, snapLength)
+        if (marker >= 0) return End(null, marker, Phase.Output)
+        // The search goes on through bytes that are not kept, from where it is now.
+        if (snapLength > MAX_SNAPSHOT) return End(null, searched, Phase.SkipToMessage)
         return null
     }
 
     /**
-     * Reads records from [cursor], which are `tag u16, length u32, crc u32, payload`, little-endian,
-     * after an 8-byte magic and a u16 version. The record tagged 6 is the last. Returns the offset
-     * after it, null if more bytes are needed, or [BAD].
+     * Reads records from [cursor], which are `tag u16, length u32, crc u32, payload`, little-endian, after an 8-byte
+     * magic and a u16 version. Returns the offset after READY or, if FINISH comes first, after FINISH, and sets
+     * [lastRecord] to which. Returns null if more bytes are needed, [BAD] for a version Rax cannot read, or
+     * [TOO_LARGE] when the head would pass [MAX_SNAPSHOT], with [cursor] at the record that does.
      */
     private fun walk(): Int? {
         if (snapLength < HEADER) return null
@@ -211,9 +331,12 @@ class StreamParser(nonce: Long) {
             if (snapLength < cursor + RECORD_HEADER) return null
             val tag = u16(cursor)
             val next = cursor + RECORD_HEADER + u32(cursor + 2)
-            if (next > MAX_SNAPSHOT) return BAD
+            if (next > MAX_SNAPSHOT) return TOO_LARGE
             if (snapLength < next) return null
-            if (tag == FINISH) return next.toInt()
+            if (tag == READY || tag == FINISH) {
+                lastRecord = tag == FINISH
+                return next.toInt()
+            }
             cursor = next.toInt()
         }
     }
@@ -254,9 +377,12 @@ class StreamParser(nonce: Long) {
         const val VERSION = 1
         const val HEADER = 10
         const val RECORD_HEADER = 10
+        const val READY = 5
         const val FINISH = 6
+        /** The largest head of a snapshot Rax keeps; the scrollback after it is never kept. */
         const val MAX_SNAPSHOT = 128 * 1024 * 1024
         const val BAD = -1
+        const val TOO_LARGE = -2
         const val BLOCK_SHIFT = 16
         const val BLOCK = 1 shl BLOCK_SHIFT
     }

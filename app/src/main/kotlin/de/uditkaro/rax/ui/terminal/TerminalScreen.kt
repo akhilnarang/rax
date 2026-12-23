@@ -337,7 +337,7 @@ fun TerminalScreen(graph: AppGraph, system: SystemActions, vm: TerminalViewModel
                         state = textBox,
                         terminal = terminalState,
                         // Text that waits for the connection could be dropped, and it would be gone from the box.
-                        enabled = hasScreen && view == PaneView.Live,
+                        enabled = hasScreen && view.isLive,
                         takesInput = vm::keysTakeInput,
                         onFiles = vm::send,
                         onClose = closeTextBox,
@@ -636,10 +636,19 @@ internal fun PaneOverlay(
     onBack: () -> Unit,
 ) {
     val c = Rax.colors
-    AnimatedVisibility(view == PaneView.Reconnecting, enter = fadeIn(), exit = fadeOut()) {
+    // Kept while the card fades out, when the view no longer has the text.
+    var cardText by remember { mutableStateOf("") }
+    val text = when (view) {
+        PaneView.Reconnecting -> stringResource(R.string.terminal_reconnecting)
+        is PaneView.LoadingHistory -> view.size?.let { stringResource(R.string.terminal_loading_history_size, it) }
+            ?: stringResource(R.string.terminal_loading_history)
+        else -> null
+    }
+    if (text != null) cardText = text
+    AnimatedVisibility(text != null, enter = fadeIn(), exit = fadeOut()) {
         Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.TopCenter) {
             Text(
-                stringResource(R.string.terminal_reconnecting),
+                cardText,
                 Modifier.clip(RoundedCornerShape(16.dp)).background(c.card).padding(horizontal = 14.dp, vertical = 8.dp),
                 style = RaxType.footnote,
                 color = c.textSecondary,
@@ -684,7 +693,7 @@ internal fun PaneOverlay(
         PaneView.ElsewhereOwned -> Message(stringResource(R.string.terminal_elsewhere), hasScreen, stringResource(R.string.terminal_use_here), onUseHere)
         PaneView.Closed -> Message(stringResource(R.string.terminal_closed), hasScreen, stringResource(R.string.back), onBack)
         PaneView.Unavailable -> Message(stringResource(R.string.terminal_unavailable), hasScreen, stringResource(R.string.back), onBack)
-        PaneView.Live, PaneView.Reconnecting -> Unit
+        PaneView.Live, PaneView.Reconnecting, is PaneView.LoadingHistory -> Unit
     }
 }
 

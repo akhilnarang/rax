@@ -49,6 +49,11 @@ sealed interface PaneView {
      */
     data class Loading(val connecting: Boolean, val size: String?) : PaneView
     data object Live : PaneView
+    /**
+     * The pane is live, and the scrollback of its snapshot still arrives, with [size] of the snapshot in so far once it
+     * is large enough to show. The pane's output comes after it.
+     */
+    data class LoadingHistory(val size: String?) : PaneView
     /** The terminal keeps the last screen while the connection comes back. */
     data object Reconnecting : PaneView
     data class Failed(val message: String, val action: PaneAction?) : PaneView
@@ -57,7 +62,10 @@ sealed interface PaneView {
     data object Unavailable : PaneView
 
     /** The screen shows the pane, or its last screen while it reconnects, and not a message over it. */
-    val takesInput: Boolean get() = this == Live || this == Reconnecting
+    val takesInput: Boolean get() = isLive || this == Reconnecting
+
+    /** The pane is live: what is sent to it goes now. */
+    val isLive: Boolean get() = this == Live || this is LoadingHistory
 
     /** The screen shows a message with what the user can do, over the last screen if there is one. */
     val isMessage: Boolean get() = this is Failed || this == ElsewhereOwned || this == Closed || this == Unavailable

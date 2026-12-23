@@ -136,7 +136,11 @@ connected Rex cannot do.
    the control connection.
 2. Send HELLO: `0x01` and the 16-byte ticket.
 3. Read WELCOME (`0x81`, reconnect token, resume window, 64-bit nonce) or REJECT (`0x82`, reason).
-4. Then come stream bytes: a GHOSTSNP snapshot of the screen, then program output.
+4. Then come stream bytes: a GHOSTSNP snapshot of the screen, then program output. The snapshot
+   carries the whole scrollback and the pixels of any Kitty images, a hundred megabytes and more in
+   a busy pane, and Rex has no option to send less. Its screens end at the READY record, so Rax
+   shows them then and adds the rest as it arrives (see `pane-pipeline`). Rex compresses the data
+   connection when OkHttp offers it, though its docs say otherwise (`docs/rex-protocol.md` 1).
 
 Rex's own messages are mixed into the output as `ESC _ rex1;<nonce>;<json> ESC \` (resizes with
 their owner, `child_exited`, and others). The nonce is an unsigned 64-bit number, printed in the

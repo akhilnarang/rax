@@ -33,13 +33,30 @@ internal object GhosttyVt {
         callbacks: GhosttyVtCallbacks?,
     ): Long
 
-    /** Returns 0 when the snapshot cannot be decoded. */
+    /**
+     * Restores a terminal from [snapshot], its parts in order, which reach at least the READY record. The scrollback
+     * after it can follow through [nativeFeedHistory]. [maxScrollbackBytes] above 0 replaces the snapshot's limit.
+     * Returns 0 when the snapshot cannot be decoded.
+     */
     external fun nativeRestore(
-        snapshot: ByteArray,
+        snapshot: Array<ByteArray>,
         xtversion: String,
         terminfoName: String?,
         callbacks: GhosttyVtCallbacks?,
+        maxScrollbackBytes: Long,
     ): Long
+
+    /** Takes more of a restored snapshot's records after READY; returns one of the `HISTORY_` states. */
+    external fun nativeFeedHistory(handle: Long, data: ByteArray, offset: Int, length: Int): Int
+
+    external fun nativeHistoryState(handle: Long): Int
+
+    /** The snapshot's scrollback is all in. */
+    const val HISTORY_COMPLETE = 0
+    /** More of the snapshot's scrollback is to come. */
+    const val HISTORY_PENDING = 1
+    /** The scrollback failed to decode; what came before the failure stays. */
+    const val HISTORY_FAILED = 2
 
     external fun nativeFree(handle: Long)
 

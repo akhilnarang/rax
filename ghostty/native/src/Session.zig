@@ -78,6 +78,13 @@ compressed_at_activity: ?u64 = null,
 /// `render.imagePlacementsGeneration()` when the last frame was written.
 placements_generation: ?u64 = null,
 
+/// The scrollback of the snapshot this session was restored from, while it is
+/// still arriving; null once it is all in, or once it failed to decode.
+history: ?*History = null,
+/// Whether the snapshot's scrollback failed to decode. The session keeps
+/// the scrollback decoded before the failure.
+history_failed: bool = false,
+
 /// The session's GhosttyVtCallbacks, for clipboard reads the program
 /// requests. `env` is only set while Kotlin is inside a call that can run
 /// the stream.
@@ -102,7 +109,35 @@ pub const Options = struct {
 pub const RestoreOptions = struct {
     xtversion: []const u8,
     terminfo_name: ?[]const u8,
+    /// The most scrollback the restored terminal keeps, in bytes, in place
+    /// of the snapshot's own limit; null keeps the snapshot's. History pages
+    /// arrive newest first, so the newest history is what stays.
+    max_scrollback_bytes: ?usize = null,
 };
+
+/// A snapshot's records after READY, which bring its scrollback one page at
+/// a time while the restored terminal is already live.
+const History = struct {
+    decoder: vt.snapshot.Decoder,
+    /// What the decoder reads from: the unread part of `pending`, set before
+    /// each step.
+    reader: std.Io.Reader,
+    /// Bytes from a record boundary on, which the decoder has not finished
+    /// with yet.
+    pending: std.ArrayList(u8) = .empty,
+    /// How much of `pending` the decoder has read.
+    consumed: usize = 0,
+    /// Whether FINISH, the last record, is in `pending`.
+    finish_arrived: bool = false,
+};
+
+/// A step of the decoder reads at most two HISTORY records, a PAGE and the
+/// page's Kitty placements, and then the header of the record after them, so
+/// it waits for this many records that are all there and the header after
+/// them, or for FINISH.
+const history_records_ahead = 4;
+const record_header_bytes = 10;
+const finish_tag = 6;
 
 pub fn create(alloc: std.mem.Allocator, callbacks: jni.Object, opts: Options) !*Session {
     if (opts.cols == 0 or opts.rows == 0) return error.InvalidValue;
@@ -136,14 +171,20 @@ pub fn create(alloc: std.mem.Allocator, callbacks: jni.Object, opts: Options) !*
     return self;
 }
 
-/// Restores a session from a libghostty-vt snapshot (GHOSTSNP). Fails with a
-/// decode error when this build cannot read the snapshot's format.
+/// Restores a session from the start of a libghostty-vt snapshot (GHOSTSNP),
+/// which must reach at least its READY record. The terminal is complete for
+/// use then. The scrollback in the rest of `snapshot`, and in what
+/// `feedHistory` gets after it, is added as it arrives. Fails with a decode
+/// error when this build cannot read the snapshot's format.
 pub fn restore(alloc: std.mem.Allocator, callbacks: jni.Object, opts: RestoreOptions, snapshot: []const u8) !*Session {
     const self = try allocate(alloc, callbacks, opts.xtversion);
     errdefer self.free();
 
-    var reader: std.Io.Reader = .fixed(snapshot);
-    var decoded = try vt.snapshot.decode(alloc, self.io.io(), &reader, .{
+    const history = try alloc.create(History);
+    errdefer alloc.destroy(history);
+    history.* = .{ .decoder = undefined, .reader = .fixed(snapshot) };
+    history.decoder = .init(&history.reader);
+    var decoded = try history.decoder.ready(alloc, self.io.io(), .{
         .max_continuation_bytes = vt.apc.Protocol.maxDefaultBytes(),
         .compress_history = true,
     });
@@ -155,6 +196,8 @@ pub fn restore(alloc: std.mem.Allocator, callbacks: jni.Object, opts: RestoreOpt
     // `create` does.
     self.terminal.flags.shell_redraws_prompt = .false;
     self.terminal.setKittyGraphicsSizeLimit(alloc, kitty_image_storage_limit);
+    // Set before the history pages come, which stop at the limit.
+    if (opts.max_scrollback_bytes) |max| self.terminal.setScrollbackMaxBytes(max);
 
     try self.initStream(opts.terminfo_name);
 
@@ -169,7 +212,111 @@ pub fn restore(alloc: std.mem.Allocator, callbacks: jni.Object, opts: RestoreOpt
         },
     }
     self.pending_events |= Event.title | Event.pwd | Event.colors;
+
+    // The records after READY that came with it.
+    history.pending.appendSlice(alloc, snapshot[history.reader.seek..]) catch {
+        history.pending.deinit(alloc);
+        alloc.destroy(history);
+        self.history_failed = true;
+        return self;
+    };
+    self.history = history;
+    self.stepHistory();
     return self;
+}
+
+/// Room for `len` more bytes of the snapshot's records after READY, for the
+/// caller to fill before it calls `stepHistory`. Null when no history is
+/// restoring, or there is no memory for it.
+pub fn historySpace(self: *Session, len: usize) ?[]u8 {
+    const history = self.history orelse return null;
+    return history.pending.addManyAsSlice(self.alloc, len) catch |err| {
+        std.log.warn("failed to keep terminal history: {t}", .{err});
+        self.endHistory(true);
+        return null;
+    };
+}
+
+/// Adds the history pages whose records are now complete. Bytes after FINISH
+/// are ignored.
+pub fn stepHistory(self: *Session) void {
+    const history = self.history.?;
+    while (true) {
+        // Once FINISH is in, every record is, though the decoder may have read FINISH's header already.
+        if (!history.finish_arrived) {
+            const ahead = recordsAhead(history.pending.items, history.consumed);
+            history.finish_arrived = ahead.finish;
+            const enough = ahead.complete > history_records_ahead or
+                (ahead.complete == history_records_ahead and ahead.header_after);
+            if (!ahead.finish and !enough) break;
+        }
+        history.reader = .fixed(history.pending.items[history.consumed..]);
+        const progress = history.decoder.next(self.alloc, &self.terminal) catch |err| {
+            std.log.warn("failed to restore terminal history: {t}", .{err});
+            self.endHistory(true);
+            return;
+        };
+        history.consumed += history.reader.seek;
+        // A step always reads; one that did not would come back to the same bytes.
+        if (progress != null and history.reader.seek == 0) {
+            self.endHistory(true);
+            return;
+        }
+        if (progress == null) {
+            self.endHistory(false);
+            return;
+        }
+    }
+    // Let go of the records the decoder is done with.
+    const start = recordsAhead(history.pending.items, history.consumed).start;
+    if (start > 0) {
+        const items = history.pending.items;
+        std.mem.copyForwards(u8, items[0 .. items.len - start], items[start..]);
+        history.pending.shrinkRetainingCapacity(items.len - start);
+        history.consumed -= start;
+    }
+}
+
+fn endHistory(self: *Session, failed: bool) void {
+    const history = self.history orelse return;
+    history.pending.deinit(self.alloc);
+    self.alloc.destroy(history);
+    self.history = null;
+    self.history_failed = failed;
+}
+
+const Ahead = struct {
+    /// Where the record that holds byte `consumed` starts.
+    start: usize,
+    /// Records that end after `consumed` and are all in `bytes`.
+    complete: usize,
+    /// Whether FINISH is among them.
+    finish: bool,
+    /// Whether the header of the record after them is there.
+    header_after: bool,
+};
+
+/// Walks the records in `bytes`, which starts at a record boundary.
+fn recordsAhead(bytes: []const u8, consumed: usize) Ahead {
+    var result: Ahead = .{ .start = 0, .complete = 0, .finish = false, .header_after = false };
+    var at: usize = 0;
+    while (at + record_header_bytes <= bytes.len) {
+        const tag = std.mem.readInt(u16, bytes[at..][0..2], .little);
+        const length = std.mem.readInt(u32, bytes[at + 2 ..][0..4], .little);
+        const end = at + record_header_bytes + @as(usize, length);
+        if (end <= consumed) {
+            result.start = end;
+        } else if (end <= bytes.len) {
+            result.complete += 1;
+            if (tag == finish_tag) result.finish = true;
+        }
+        if (end > bytes.len) {
+            result.header_after = true;
+            break;
+        }
+        at = end;
+    }
+    return result;
 }
 
 /// A session without its terminal and stream, which the caller sets next.
@@ -232,8 +379,16 @@ fn initStream(self: *Session, terminfo_name: ?[]const u8) !void {
     self.foreground = self.effectiveForeground();
 }
 
+/// 0 when the snapshot's scrollback is all in, 1 while more is to come, 2
+/// when it failed to decode; mirrored by `GhosttyVt.HISTORY_*`.
+pub fn historyState(self: *const Session) i32 {
+    if (self.history != null) return 1;
+    return if (self.history_failed) 2 else 0;
+}
+
 pub fn destroy(self: *Session) void {
     const alloc = self.alloc;
+    self.endHistory(false);
     if (self.stream.handler.terminfo_name) |name| alloc.free(name);
     self.stream.deinit();
     self.render.deinit(alloc);

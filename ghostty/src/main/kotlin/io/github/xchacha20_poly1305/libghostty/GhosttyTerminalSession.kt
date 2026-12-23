@@ -23,7 +23,7 @@ import kotlin.time.Duration.Companion.milliseconds
  */
 public class GhosttyTerminalSession private constructor(
     options: Options,
-    snapshot: ByteArray?,
+    snapshot: Array<ByteArray>?,
 ) {
 
     public constructor(options: Options = Options()) : this(options, null)
@@ -54,6 +54,11 @@ public class GhosttyTerminalSession private constructor(
          * changes size through [resizeFromTransport], at the point of the output where the program's size did.
          */
         public val sizeFromTransport: Boolean = false,
+        /**
+         * The most scrollback, in bytes, that a session restored from a snapshot keeps, in place of the limit the
+         * snapshot brings; 0 keeps the snapshot's. The newest history stays.
+         */
+        public val restoredScrollbackBytes: Long = 0,
     ) {
         init {
             require(columns >= 1) { "columns must be >= 1" }
@@ -96,7 +101,13 @@ public class GhosttyTerminalSession private constructor(
             GhosttyVtCallbacks(this),
         )
     } else {
-        GhosttyVt.nativeRestore(snapshot, options.reportedVersion, options.terminfoName, GhosttyVtCallbacks(this))
+        GhosttyVt.nativeRestore(
+            snapshot,
+            options.reportedVersion,
+            options.terminfoName,
+            GhosttyVtCallbacks(this),
+            options.restoredScrollbackBytes,
+        )
     }
 
     private val terminal = GhosttyTerminal(answersClipboardReads = repliesToProgram).also { it.handle = handle }
@@ -278,6 +289,21 @@ public class GhosttyTerminalSession private constructor(
     public fun detach(host: GhosttyTerminalHost) {
         if (this.host === host) this.host = null
     }
+
+    /**
+     * Takes more of the snapshot that [restoreReady] started with, in order, and adds the scrollback that is complete.
+     * Returns false once the scrollback is all in or failed to decode, and bytes after that are ignored. Feed the
+     * whole snapshot before any output, since the output comes after it in the stream, and do not resize the
+     * terminal meanwhile: pages made for another width are dropped.
+     */
+    public fun feedHistory(data: ByteArray, offset: Int = 0, length: Int = data.size): Boolean {
+        val state = withHandle { GhosttyVt.nativeFeedHistory(it, data, offset, length) } ?: return false
+        scheduleOutputDispatch()
+        return state == GhosttyVt.HISTORY_PENDING
+    }
+
+    private val historyState: Int
+        get() = withHandle { GhosttyVt.nativeHistoryState(it) } ?: GhosttyVt.HISTORY_FAILED
 
     public fun feedOutput(data: ByteArray, offset: Int = 0, length: Int = data.size) {
         // The terminal stays locked while it parses, so a long run is parsed in parts and the main thread can draw
@@ -690,13 +716,33 @@ public class GhosttyTerminalSession private constructor(
         /**
          * Restores a session from a libghostty-vt snapshot (`GHOSTSNP`). The snapshot sets the size, both screens,
          * the scrollback and its limits, the colors, the modes and the cursor defaults; of [options], only
-         * [Options.reportedVersion], [Options.terminfoName] and [Options.repliesToProgram] apply. Returns null when
-         * this build cannot read the snapshot, for example because the encoder used a newer snapshot format.
+         * [Options.reportedVersion], [Options.terminfoName], [Options.repliesToProgram] and
+         * [Options.restoredScrollbackBytes] apply. Returns null when this build cannot read the snapshot, for example
+         * because the encoder used a newer snapshot format, or when it is damaged or incomplete.
          *
          * May be called from any thread, like [feedOutput].
          */
-        public fun restore(snapshot: ByteArray, options: Options = Options()): GhosttyTerminalSession? {
-            val session = GhosttyTerminalSession(options, snapshot)
+        public fun restore(snapshot: ByteArray, options: Options = Options()): GhosttyTerminalSession? =
+            restore(listOf(snapshot), options)
+
+        /** [restore] for a snapshot that arrived in [parts], in order. */
+        public fun restore(parts: List<ByteArray>, options: Options = Options()): GhosttyTerminalSession? {
+            val session = restoreReady(parts, options) ?: return null
+            if (session.historyState != GhosttyVt.HISTORY_COMPLETE) {
+                session.close()
+                return null
+            }
+            return session
+        }
+
+        /**
+         * Restores a session from the start of a snapshot, in [parts] that reach at least its READY record, which
+         * comes once the screens are in and before the scrollback. The session can be shown and fed output at once.
+         * The rest of the snapshot goes to [feedHistory] as it arrives, and its scrollback is added above, newest
+         * first. Returns null when this build cannot read the snapshot.
+         */
+        public fun restoreReady(parts: List<ByteArray>, options: Options = Options()): GhosttyTerminalSession? {
+            val session = GhosttyTerminalSession(options, parts.toTypedArray())
             if (session.handle == 0L) {
                 session.mainScope.cancel()
                 return null
