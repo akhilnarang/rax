@@ -11,6 +11,7 @@ import de.uditkaro.rax.rex.PaneInput
 import de.uditkaro.rax.rex.PaneTheme
 import de.uditkaro.rax.rex.RexException
 import de.uditkaro.rax.rex.RexHost
+import de.uditkaro.rax.rex.StreamPart
 import de.uditkaro.rax.rex.TerminalStream
 import de.uditkaro.rax.ui.home.Link
 import de.uditkaro.rax.ui.home.Need
@@ -33,6 +34,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
@@ -53,8 +55,10 @@ private const val MAX_COLUMNS = 2048
 private const val MAX_ROWS = 1024
 
 /**
- * One pane that a screen shows: its stream goes to a terminal emulator, and the user's keys go to Rex. While the
- * pane is visible, Rax owns it and sets its size. Its methods are for the main thread.
+ * One pane that a screen has open: its stream goes to a terminal emulator, and the user's keys go to Rex. While the
+ * pane is [shown] and the screen is visible, Rax owns it and sets its size. A pane that is open but not shown keeps
+ * the stream it has, so it shows at once when the user comes back to it, but starts none, so it takes no bandwidth
+ * from the shown one. Its methods are for the main thread.
  *
  * Input that is still going out when the pane closes uses [screenScope]. [startGrid] gives the size a new emulator
  * starts at while the pane has sent no size of its own, and [onGrid] gets each size the pane sends.
@@ -68,6 +72,7 @@ class OpenPane internal constructor(
     link: StateFlow<Link?>,
     private val ownership: PaneOwnership,
     private var visible: Boolean,
+    private var shown: Boolean,
     @Volatile private var theme: PaneTheme?,
     private val startGrid: () -> PaneSize?,
     private val onGrid: (PaneSize) -> Unit,
@@ -84,17 +89,34 @@ class OpenPane internal constructor(
     private val elsewhere = MutableStateFlow(false)
 
     private val loaded = MutableStateFlow(0L)
+    /** How much of a snapshot whose scrollback still arrives has come, or -1 when none does. */
+    private val history = MutableStateFlow(-1L)
     private val stalled = MutableStateFlow(false)
 
     /** When the stream last moved forward, on the [SystemClock.elapsedRealtime] clock. */
     @Volatile private var lastProgress = SystemClock.elapsedRealtime()
 
     /** The size of the snapshot so far as the screen shows it, so the view changes only when that text does. */
-    private val loadedSize = loaded.map { if (it >= SHOWN_SIZE_FROM) Formatter.formatShortFileSize(app, it) else null }.distinctUntilChanged()
+    private val loadedSize = loaded.map { if (it >= SHOWN_SIZE_FROM) Formatter.formatShortFileSize(app, it) else null }
+        .distinctUntilChanged().flowOn(Dispatchers.Default)
 
-    val view: StateFlow<PaneView> = combine(combine(_status, elsewhere) { s, e -> s to e }, _session, link, loadedSize, stalled) {
-            (status, takenElsewhere), session, link, size, stalled ->
-        paneView(app.resources, status, takenElsewhere, session != null, link, size, stalled)
+    /** [history] as the screen shows it: null when no scrollback arrives, and empty before its size shows. */
+    private val historySize = history.map {
+        when {
+            it < 0 -> null
+            it >= SHOWN_SIZE_FROM -> Formatter.formatShortFileSize(app, it)
+            else -> ""
+        }
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
+
+    val view: StateFlow<PaneView> = combine(
+        combine(_status, elsewhere) { s, e -> s to e },
+        _session,
+        link,
+        combine(loadedSize, historySize) { l, h -> l to h },
+        stalled,
+    ) { (status, takenElsewhere), session, link, (size, historySize), stalled ->
+        paneView(app.resources, status, takenElsewhere, session != null, link, size, stalled, historySize)
     }.stateIn(scope, SharingStarted.Eagerly, PaneView.Loading(connecting = false, size = null))
 
     /** The stream is read, and emulators are made and fed, on this one thread, in stream order. */
@@ -129,11 +151,11 @@ class OpenPane internal constructor(
     /**
      * Opens the pane's stream, unless one is open. With [restart] it opens again in any case. The last screen
      * stays, and the pane stays this device's, so its size does not go to the desktop and back. While the screen is
-     * out of sight, the stream opens when it shows.
+     * out of sight, or the pane is not shown, the stream opens when it shows.
      */
     fun start(restart: Boolean = false) {
         if (closed || (!restart && streamJob?.isActive == true)) return
-        if (!visible) {
+        if (!visible || !shown) {
             paused = true
             return
         }
@@ -142,6 +164,7 @@ class OpenPane internal constructor(
         oldInput?.close()
         _status.value = PaneStatus.Opening
         loaded.value = 0
+        history.value = -1
         stalled.value = false
         lastProgress = SystemClock.elapsedRealtime()
         // Keys still going out to this pane, such as the rest of a paste, go before new ones.
@@ -166,6 +189,8 @@ class OpenPane internal constructor(
      */
     private class Feed(val input: PaneInput) {
         var session: GhosttyTerminalSession? = null
+        /** [session] takes the snapshot's scrollback as it arrives. */
+        var takesHistory = false
 
         /** The size [session] waits for before it shows. */
         var awaited: PaneSize? = null
@@ -182,6 +207,11 @@ class OpenPane internal constructor(
         when (e) {
             is TerminalStream.Event.Loading -> loaded.value = e.bytes
             is TerminalStream.Event.Started -> show(e.snapshot, feed)
+            is TerminalStream.Event.History -> {
+                if (feed.takesHistory) feed.takesHistory = feed.session?.feedHistory(e.bytes) == true
+                // The output, which waits behind the scrollback in the stream, comes next.
+                history.value = if (e.last) -1 else history.value + e.bytes.size
+            }
             is TerminalStream.Event.Output -> if (e.receivedAt >= drawnUntil) feed.session?.feedOutput(e.bytes)
             is TerminalStream.Event.Resize -> if (e.receivedAt >= drawnUntil && fitsEmulator(e.columns, e.rows)) {
                 // The output that follows is made for this size, also when another device gave the pane that size.
@@ -208,14 +238,22 @@ class OpenPane internal constructor(
      * gives the pane this device's size at a later point of the output. The emulator shows once it has that size, so
      * the screen before stays until then, and no screen laid out for the desktop shows first.
      */
-    private suspend fun show(snapshot: ByteArray?, feed: Feed) {
-        val restored = snapshot?.let { GhosttyTerminalSession.restore(it, options()) }
-        if (snapshot != null && restored == null) {
+    private suspend fun show(snapshot: StreamPart.Snapshot, feed: Feed) {
+        val parts = snapshot.parts
+        val restored = when {
+            parts == null -> null
+            snapshot.complete -> GhosttyTerminalSession.restore(parts, options())
+            // The screen shows now, and the scrollback, which can be far larger, comes in behind it.
+            else -> GhosttyTerminalSession.restoreReady(parts, options())
+        }
+        if (parts != null && restored == null) {
             Log.w(TAG, "snapshot did not restore, ${snapshot.size} bytes; redrawing from the screen")
         }
         drawnUntil = Long.MIN_VALUE
         // A stream that starts over can leave an emulator that did not show.
         drop(feed)
+        feed.takesHistory = restored != null && !snapshot.complete
+        history.value = if (snapshot.complete) -1 else snapshot.size.toLong()
         val session = restored ?: redrawn() ?: run {
             // Without Rex's screen the pane would stay blank until the program draws again.
             _status.value = PaneStatus.Failed
@@ -223,7 +261,8 @@ class OpenPane internal constructor(
             return
         }
         feed.session = session
-        val wanted = grid ?: startGrid()
+        // A pane that is not shown keeps Rex's size until it shows and the view gives it the phone's.
+        val wanted = grid ?: startGrid().takeIf { shown }
         wanted?.let { session.resize(it.columns, it.rows, it.cellWidth, it.cellHeight) }
         // The transport sends Rex that size and takes the pane.
         session.transport = transport(feed.input)
@@ -311,6 +350,7 @@ class OpenPane internal constructor(
         terminfoName = "xterm-256color",
         repliesToProgram = false,
         sizeFromTransport = true,
+        restoredScrollbackBytes = RESTORED_SCROLLBACK_BYTES,
     )
 
     private fun transport(paneInput: PaneInput) = object : GhosttyTerminalSession.Transport {
@@ -350,7 +390,21 @@ class OpenPane internal constructor(
 
     /** Makes the pane this device's while the screen shows it. */
     private fun take() {
-        if (visible && !closed && !elsewhere.value) ownership.want(blockId)
+        if (visible && shown && !closed && !elsewhere.value) ownership.want(blockId)
+    }
+
+    /** Whether the screen shows the pane, or only keeps its stream open. */
+    internal fun setShown(shown: Boolean) {
+        if (this.shown == shown) return
+        this.shown = shown
+        if (!shown) {
+            ownership.release(blockId)
+        } else if (paused) {
+            paused = false
+            start(restart = true)
+        } else {
+            takeIfLive()
+        }
     }
 
     /** Makes the pane this device's again, after it was released or a new client lost it. */
@@ -415,10 +469,20 @@ class OpenPane internal constructor(
 
         /** A snapshot shows its size while it loads once this much of it has arrived. */
         const val SHOWN_SIZE_FROM = 512 * 1024L
+
+        /**
+         * The most scrollback a pane's emulator keeps from Rex's snapshot, the newest part. Rex keeps far more, and
+         * holding all of it in every open pane would use a large part of a phone's memory.
+         */
+        const val RESTORED_SCROLLBACK_BYTES = 16L * 1024 * 1024
     }
 }
 
-/** What the terminal area shows for a pane whose stream has [status]. [size] is the snapshot's so far, as shown. */
+/**
+ * What the terminal area shows for a pane whose stream has [status]. [size] is the snapshot's so far, as shown.
+ * [historySize] is set while the snapshot's scrollback arrives behind a screen that shows, empty until it is large
+ * enough to show.
+ */
 internal fun paneView(
     r: Resources,
     status: PaneStatus,
@@ -427,6 +491,7 @@ internal fun paneView(
     link: Link?,
     size: String?,
     stalled: Boolean,
+    historySize: String? = null,
 ): PaneView = when {
     status == PaneStatus.Unavailable -> PaneView.Unavailable
     status == PaneStatus.Closed -> PaneView.Closed
@@ -441,6 +506,7 @@ internal fun paneView(
         }
         null, Link.Connecting -> if (hasScreen) PaneView.Reconnecting else PaneView.Loading(connecting = true, size = null)
         is Link.Online -> when {
+            status == PaneStatus.Live && hasScreen && historySize != null -> PaneView.LoadingHistory(historySize.ifEmpty { null })
             status == PaneStatus.Live && hasScreen -> PaneView.Live
             status == PaneStatus.Failed -> PaneView.Failed(r.getString(R.string.terminal_failed), PaneAction.Retry)
             stalled -> PaneView.Failed(r.getString(if (hasScreen) R.string.terminal_lost else R.string.terminal_failed), PaneAction.Retry)

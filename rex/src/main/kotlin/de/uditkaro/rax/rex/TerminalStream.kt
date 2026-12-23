@@ -42,8 +42,13 @@ class TerminalStream(
     sealed interface Event {
         /** The snapshot is still arriving; [bytes] have come so far. */
         data class Loading(val bytes: Long) : Event
-        /** A new stream began. Rebuild the emulator from [snapshot] (null: start blank). */
-        class Started(val snapshot: ByteArray?) : Event
+        /**
+         * A new stream began. Rebuild the emulator from [snapshot] (its parts null: start blank). Unless the snapshot
+         * is complete, its scrollback follows in [History] events, before any output.
+         */
+        class Started(val snapshot: StreamPart.Snapshot) : Event
+        /** More of the snapshot's scrollback; [StreamPart.History]. */
+        class History(val bytes: ByteArray, val last: Boolean) : Event
         /** Program output. [receivedAt] is when it arrived, on the [System.nanoTime] clock. */
         class Output(val bytes: ByteArray, val receivedAt: Long) : Event
         /**
@@ -195,7 +200,8 @@ class TerminalStream(
                                 if (part is StreamPart.Snapshot) started = true
                                 send(
                                     when (part) {
-                                        is StreamPart.Snapshot -> Event.Started(part.bytes)
+                                        is StreamPart.Snapshot -> Event.Started(part)
+                                        is StreamPart.History -> Event.History(part.bytes, part.last)
                                         is StreamPart.Output -> Event.Output(part.bytes, m.receivedAt)
                                         is StreamPart.Resize -> Event.Resize(part.columns, part.rows, part.owner, m.receivedAt)
                                         is StreamPart.Exited -> Event.Exited(part.code)

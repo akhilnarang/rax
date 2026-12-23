@@ -21,6 +21,7 @@ pub const Class = Ref("Ljava/lang/Class;");
 pub const String = Ref("Ljava/lang/String;");
 pub const ByteBuffer = Ref("Ljava/nio/ByteBuffer;");
 pub const ByteArray = Ref("[B");
+pub const ByteArrays = Ref("[[B");
 pub const IntArray = Ref("[I");
 pub const LongArray = Ref("[J");
 
@@ -95,6 +96,30 @@ pub const Env = extern struct {
         const len = self.call("GetArrayLength", .{array});
         const bytes = try alloc.alloc(u8, @intCast(len));
         self.call("GetByteArrayRegion", .{ array, 0, len, bytes.ptr });
+        return bytes;
+    }
+
+    /// Copies Java byte arrays, one after the other, into one block of memory
+    /// owned by `alloc`.
+    pub fn byteArraysAlloc(self: *Env, alloc: std.mem.Allocator, arrays: ByteArrays) ![]u8 {
+        const count = self.call("GetArrayLength", .{arrays});
+        var total: usize = 0;
+        var k: Size = 0;
+        while (k < count) : (k += 1) {
+            const part = self.call("GetObjectArrayElement", .{ arrays, k });
+            defer self.call("DeleteLocalRef", .{part});
+            total += @intCast(self.call("GetArrayLength", .{part}));
+        }
+        const bytes = try alloc.alloc(u8, total);
+        var at: usize = 0;
+        k = 0;
+        while (k < count) : (k += 1) {
+            const part = self.call("GetObjectArrayElement", .{ arrays, k });
+            defer self.call("DeleteLocalRef", .{part});
+            const len = self.call("GetArrayLength", .{part});
+            self.call("GetByteArrayRegion", .{ part, 0, len, bytes[at..].ptr });
+            at += @intCast(len);
+        }
         return bytes;
     }
 
@@ -349,7 +374,7 @@ pub const NativeInterface = extern struct {
     ReleaseStringUTFChars: *const anyopaque,
     GetArrayLength: *const fn (*Env, Ptr) callconv(.c) Size,
     NewObjectArray: *const anyopaque,
-    GetObjectArrayElement: *const anyopaque,
+    GetObjectArrayElement: *const fn (*Env, Ptr, Size) callconv(.c) Ptr,
     SetObjectArrayElement: *const anyopaque,
     NewBooleanArray: *const anyopaque,
     NewByteArray: *const fn (*Env, Size) callconv(.c) Ptr,

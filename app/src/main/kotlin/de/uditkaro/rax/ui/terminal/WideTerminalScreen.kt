@@ -275,7 +275,7 @@ fun WideTerminalScreen(
                         state = textBox,
                         terminal = terminal,
                         // Text that waits for the connection could be dropped, and it would be gone from the box.
-                        enabled = hasScreen && view == PaneView.Live,
+                        enabled = hasScreen && view.isLive,
                         takesInput = vm::keysTakeInput,
                         onFiles = vm::send,
                         onClose = closeTextBox,

@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -49,6 +50,11 @@ sealed interface PaneView {
      */
     data class Loading(val connecting: Boolean, val size: String?) : PaneView
     data object Live : PaneView
+    /**
+     * The pane is live, and the scrollback of its snapshot still arrives, with [size] of the snapshot in so far once it
+     * is large enough to show. The pane's output comes after it.
+     */
+    data class LoadingHistory(val size: String?) : PaneView
     /** The terminal keeps the last screen while the connection comes back. */
     data object Reconnecting : PaneView
     data class Failed(val message: String, val action: PaneAction?) : PaneView
@@ -57,7 +63,10 @@ sealed interface PaneView {
     data object Unavailable : PaneView
 
     /** The screen shows the pane, or its last screen while it reconnects, and not a message over it. */
-    val takesInput: Boolean get() = this == Live || this == Reconnecting
+    val takesInput: Boolean get() = isLive || this == Reconnecting
+
+    /** The pane is live: what is sent to it goes now. */
+    val isLive: Boolean get() = this == Live || this is LoadingHistory
 
     /** The screen shows a message with what the user can do, over the last screen if there is one. */
     val isMessage: Boolean get() = this is Failed || this == ElsewhereOwned || this == Closed || this == Unavailable
@@ -89,7 +98,8 @@ data class PaneChip(val id: String, val name: String, val label: String?, val wa
 
 /**
  * What one terminal screen shows of a session: a tab, the pane of it that gets the keys, and the panes that are
- * open. A phone has one pane open at a time. A [wide] screen has every pane of the tab open at once.
+ * open. A phone shows one pane at a time, and a [wide] screen every pane of the tab at once. The panes shown last
+ * stay open behind them, so the screen goes back to them without loading them again.
  */
 class TerminalViewModel(
     app: Application,
@@ -121,7 +131,7 @@ class TerminalViewModel(
         live?.let { hostLink(app.resources, it.host, st, access) }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    /** The panes that are open, by block ID, in the tab's order. Changed on the main thread only. */
+    /** The panes that are open, by block ID, the shown ones first. Changed on the main thread only. */
     private val _panes = MutableStateFlow<Map<String, OpenPane>>(emptyMap())
     val panes: StateFlow<Map<String, OpenPane>> = _panes.asStateFlow()
 
@@ -148,6 +158,12 @@ class TerminalViewModel(
 
     @Volatile private var theme: PaneTheme? = null
     private var visible = true
+
+    /** The panes the screen shows. Main thread only. */
+    private var shown: List<String> = emptyList()
+
+    /** The panes shown before, the last first, which stay open while they are among [OPEN_PANES]. Main thread only. */
+    private var recent: List<String> = emptyList()
 
     /** The window and font the phone's terminal has now, which its grid follows. Set by the screen. */
     @Volatile private var gridKey: GridKey? = null
@@ -190,8 +206,11 @@ class TerminalViewModel(
             }
         }
         viewModelScope.launch { host.collect { ownership?.onHost(it) } }
-        // A wide screen follows the tab's layout as panes come and go.
-        viewModelScope.launch { tabPanes.collect { syncPanes() } }
+        // A wide screen follows the tab's layout as panes come and go, and panes that leave the session close.
+        viewModelScope.launch {
+            combine(tabPanes, host.map { it?.session(sessionId)?.view?.terminalIds }.distinctUntilChanged()) { _, _ -> }
+                .collect { syncPanes() }
+        }
     }
 
     /** The status of the pane that gets the keys, or null while it is not open. */
@@ -252,6 +271,7 @@ class TerminalViewModel(
      */
     fun show(target: PaneTarget, restart: Boolean = false) {
         if (live == null) return
+        _target.value?.blockId?.takeIf { it != target.blockId }?.let { recent = (listOf(it) + recent - target.blockId).take(OPEN_PANES) }
         _target.value = target
         syncPanes()
         _panes.value[_target.value?.blockId]?.start(restart)
@@ -270,18 +290,23 @@ class TerminalViewModel(
         if (target.blockId != blockId && blockId in _panes.value) _target.value = target.copy(blockId = blockId)
     }
 
-    /** Opens the panes the screen shows now and closes the others. A pane that leaves must not show while another loads. */
+    /** Opens the panes the screen shows now, and keeps open those shown last, as far as [openPanes] keeps them. */
     private fun syncPanes() {
         val live = live ?: return
         val ownership = ownership ?: return
         val target = _target.value ?: return
-        val ids = if (wide) tabPanesOf(host.value, target)!!.ids else listOf(target.blockId)
+        val shownIds = if (wide) tabPanesOf(host.value, target)!!.ids else listOf(target.blockId)
         // The tab's layout can leave out the pane that gets the keys, as while another pane is zoomed. The keys
         // then go to a pane that shows.
-        if (target.blockId !in ids) {
-            _target.value = target.copy(blockId = window(host.value, target.windowId)?.primaryBlockId?.takeIf { it in ids } ?: ids.first())
+        if (target.blockId !in shownIds) {
+            _target.value = target.copy(blockId = window(host.value, target.windowId)?.primaryBlockId?.takeIf { it in shownIds } ?: shownIds.first())
         }
+        val ids = openPanes(shownIds, recent, host.value?.session(sessionId)?.view?.terminalIds)
+        val shownChanged = shown != shownIds
+        shown = shownIds
         val open = _panes.value
+        open.forEach { (id, pane) -> if (id in ids) pane.setShown(id in shownIds) }
+        if (shownChanged) reportOnScreen()
         if (open.keys.toList() == ids) return
         open.filterKeys { it !in ids }.values.forEach { it.close() }
         _panes.value = ids.associateWith { id ->
@@ -294,6 +319,7 @@ class TerminalViewModel(
                 link = link,
                 ownership = ownership,
                 visible = visible,
+                shown = id in shownIds,
                 theme = theme,
                 // A pane a phone shows starts at the size of the one before it, while the window and the font are
                 // the same. On a wide screen each pane has its own.
@@ -301,7 +327,6 @@ class TerminalViewModel(
                 onGrid = { if (!wide) grids.store(gridKey, it) },
             )
         }
-        reportOnScreen()
     }
 
     fun setTheme(theme: PaneTheme) {
@@ -394,8 +419,8 @@ class TerminalViewModel(
 
     /** Tells the alerts which panes the user looks at, so they can notify about the others. Main thread only. */
     private fun reportOnScreen() {
-        val shown = _panes.value.keys.takeIf { visible && it.isNotEmpty() }
-        if (shown != null) graph.panesOnScreen(screenToken, hostId, shown) else graph.panesOffScreen(screenToken)
+        val onScreen = shown.toSet().takeIf { visible && it.isNotEmpty() }
+        if (onScreen != null) graph.panesOnScreen(screenToken, hostId, onScreen) else graph.panesOffScreen(screenToken)
     }
 
     override fun onCleared() {
@@ -412,6 +437,22 @@ class TerminalViewModel(
         val grids = GridMemory()
     }
 }
+
+/**
+ * The panes a screen keeps open, in order: the [shown] ones, then the panes shown [recent]ly, the last first, up to
+ * [limit] in all and always the shown ones. Panes that are no longer among the session's [inSession] close; while the
+ * session's view is unknown, the panes stay.
+ */
+internal fun openPanes(shown: List<String>, recent: List<String>, inSession: Set<String>?, limit: Int = OPEN_PANES): List<String> {
+    val others = recent.filter { it !in shown && (inSession == null || it in inSession) }
+    return shown + others.take((limit - shown.size).coerceAtLeast(0))
+}
+
+/**
+ * The most panes a screen keeps open. Each has its stream and an emulator with up to 16 MiB of scrollback, so a
+ * phone keeps a few.
+ */
+private const val OPEN_PANES = 4
 
 /**
  * What a phone's terminal grid follows: the window's size in pixels, the screen's density and font scale, which set

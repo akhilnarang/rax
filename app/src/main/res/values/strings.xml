@@ -125,6 +125,8 @@
     <string name="terminal_connecting">Connecting to %1$s…</string>
     <string name="terminal_loading">Loading…</string>
     <string name="terminal_loading_size">Loading… %1$s</string>
+    <string name="terminal_loading_history">Loading scrollback…</string>
+    <string name="terminal_loading_history_size">Loading scrollback… %1$s</string>
     <string name="terminal_failed">Couldn’t open this pane</string>
     <string name="terminal_lost">Lost the connection to this pane</string>
     <string name="terminal_input_dropped">Couldn’t send what you typed</string>
