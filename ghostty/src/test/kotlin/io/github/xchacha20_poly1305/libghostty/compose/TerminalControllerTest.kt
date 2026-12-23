@@ -5,6 +5,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.layout.AlignmentLine
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.platform.TextToolbarStatus
@@ -579,7 +583,50 @@ class TerminalControllerTest {
         }
     }
 
+    @Test
+    fun theInputMethodHearsOfTheCursorOnlyWhenItMoves() = test {
+        controller.layoutCoordinates = RootCoordinates
+        val sent = mutableListOf<CursorPlace>()
+        val reports = CursorReports { sent += it }
+        var frames = 0
+        // What the input connection does after each frame while an input method monitors the cursor.
+        controller.onFrameUpdated = {
+            frames++
+            reports.report(controller.cursorRectInRoot()?.let { CursorPlace(it, 0, 0, 0, 0, -1, null) })
+        }
+        // A program that redraws a status line, such as a clock or a spinner, and puts the cursor back.
+        repeat(600) {
+            write("\u001b7\u001b[1;1Hstatus $it\u001b8")
+            frame()
+        }
+        assertEquals(600, frames, "each redraw is a frame")
+        assertEquals(1, sent.size, "the cursor stayed where it was")
+
+        repeat(10) {
+            write("x")
+            frame()
+        }
+        assertEquals(11, sent.size, "each move of the cursor")
+        assertEquals(Rect(100f, 80f, 110f, 100f), sent.last().cursor)
+    }
+
     private companion object {
         const val CELL_HEIGHT = 20
+    }
+
+    /** A view at the root's origin. */
+    private object RootCoordinates : LayoutCoordinates {
+        override val size = IntSize(200, 100)
+        override val providedAlignmentLines = emptySet<AlignmentLine>()
+        override val parentLayoutCoordinates: LayoutCoordinates? = null
+        override val parentCoordinates: LayoutCoordinates? = null
+        override val isAttached = true
+
+        override fun windowToLocal(relativeToWindow: Offset) = relativeToWindow
+        override fun localToWindow(relativeToLocal: Offset) = relativeToLocal
+        override fun localToRoot(relativeToLocal: Offset) = relativeToLocal
+        override fun localPositionOf(sourceCoordinates: LayoutCoordinates, relativeToSource: Offset) = relativeToSource
+        override fun localBoundingBoxOf(sourceCoordinates: LayoutCoordinates, clipBounds: Boolean) = Rect(Offset.Zero, size.toSize())
+        override fun get(alignmentLine: AlignmentLine) = AlignmentLine.Unspecified
     }
 }

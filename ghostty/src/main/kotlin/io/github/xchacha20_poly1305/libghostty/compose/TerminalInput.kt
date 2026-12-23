@@ -15,6 +15,7 @@ import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputContentInfo
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.focus.FocusEventModifierNode
 import androidx.compose.ui.focus.FocusState
 import androidx.compose.ui.input.key.Key
@@ -207,23 +208,43 @@ private class TerminalInputNode(
     }
 
     private inner class TerminalInputConnection(private val target: View) : BaseInputConnection(target, true) {
+        private val cursorReports = CursorReports(::sendCursor)
+
         override fun requestCursorUpdates(cursorUpdateMode: Int): Boolean {
             if (cursorUpdateMode and InputConnection.CURSOR_UPDATE_MONITOR != 0) {
                 cursorWatcher = this
             } else if (cursorWatcher === this) {
                 cursorWatcher = null
             }
-            if (cursorUpdateMode and InputConnection.CURSOR_UPDATE_IMMEDIATE != 0) reportCursor()
+            if (cursorUpdateMode and InputConnection.CURSOR_UPDATE_IMMEDIATE != 0) cursorReports.report(cursorPlace(), always = true)
             return true
         }
 
-        fun reportCursor() {
-            val rect = controller.cursorRectInRoot() ?: return
-            val content = editable ?: return
+        /** Tells a monitoring input method where the cursor is, if that changed since the last report. */
+        fun reportCursor() = cursorReports.report(cursorPlace())
+
+        private fun cursorPlace(): CursorPlace? {
+            val rect = controller.cursorRectInRoot() ?: return null
+            val content = editable ?: return null
             val onScreen = IntArray(2).also(target::getLocationOnScreen)
+            val composingStart = BaseInputConnection.getComposingSpanStart(content)
+            val composingEnd = BaseInputConnection.getComposingSpanEnd(content)
+            return CursorPlace(
+                cursor = rect,
+                screenX = onScreen[0],
+                screenY = onScreen[1],
+                selectionStart = Selection.getSelectionStart(content),
+                selectionEnd = Selection.getSelectionEnd(content),
+                composingStart = composingStart,
+                composing = if (composingStart in 0 until composingEnd) content.substring(composingStart, composingEnd) else null,
+            )
+        }
+
+        private fun sendCursor(place: CursorPlace) {
+            val rect = place.cursor
             val builder = CursorAnchorInfo.Builder()
-                .setMatrix(Matrix().apply { setTranslate(onScreen[0].toFloat(), onScreen[1].toFloat()) })
-                .setSelectionRange(Selection.getSelectionStart(content), Selection.getSelectionEnd(content))
+                .setMatrix(Matrix().apply { setTranslate(place.screenX.toFloat(), place.screenY.toFloat()) })
+                .setSelectionRange(place.selectionStart, place.selectionEnd)
                 .setInsertionMarkerLocation(
                     rect.left,
                     rect.top,
@@ -231,11 +252,7 @@ private class TerminalInputNode(
                     rect.bottom,
                     CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION,
                 )
-            val composingStart = BaseInputConnection.getComposingSpanStart(content)
-            val composingEnd = BaseInputConnection.getComposingSpanEnd(content)
-            if (composingStart in 0 until composingEnd) {
-                builder.setComposingText(composingStart, content.subSequence(composingStart, composingEnd))
-            }
+            place.composing?.let { builder.setComposingText(place.composingStart, it) }
             target.context.getSystemService(InputMethodManager::class.java)
                 .updateCursorAnchorInfo(target, builder.build())
         }
@@ -304,6 +321,31 @@ private class TerminalInputNode(
         }
 
         override fun sendKeyEvent(event: KeyEvent): Boolean = handle(event) || super.sendKeyEvent(event)
+    }
+}
+
+/** Where the cursor is, with what an input method is told along with it. */
+internal data class CursorPlace(
+    val cursor: Rect,
+    val screenX: Int,
+    val screenY: Int,
+    val selectionStart: Int,
+    val selectionEnd: Int,
+    val composingStart: Int,
+    val composing: String?,
+)
+
+/**
+ * Sends [CursorPlace]s to an input method that monitors the cursor. A frame redraws the terminal on each output, and
+ * most leave the cursor where it was, so only a place that changed goes out, or any place when the input method asks.
+ */
+internal class CursorReports(private val send: (CursorPlace) -> Unit) {
+    private var last: CursorPlace? = null
+
+    fun report(place: CursorPlace?, always: Boolean = false) {
+        if (place == null || (!always && place == last)) return
+        last = place
+        send(place)
     }
 }
 
