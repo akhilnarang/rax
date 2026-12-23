@@ -52,7 +52,8 @@ can switch panes. A wide screen shows every pane of the tab at once (see "A wide
 
 - Typing waits up to 15 s for the connection. Input that waited longer, or that Rex refused, is
   dropped, and Rax says so in a toast. A write whose answer was lost can have reached the pane,
-  so it does not count as dropped.
+  so it does not count as dropped. A write with no answer after 2 s makes the client check the
+  connection, which replaces a silent one.
 - The emulator's transport sends typing through `PaneInput.send`. Rax makes its emulators with
   `repliesToProgram = false`, so they send only what the user types: Rex's own terminal answers
   terminal queries, and it sends the size (mode 2048) and colour scheme (mode 2031) reports

@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
@@ -350,7 +351,20 @@ class PaneInput(
                 val parts = writeParts(text, (st.link as RexClient.State.Connected).welcome.maxMessageBytes - REQUEST_MARGIN)
                 for ((i, part) in parts.withIndex()) {
                     val sent = runCatching {
-                        host.client.callBlock(sessionId, blockId, "write", buildJsonObject { put("data", part) })
+                        coroutineScope {
+                            // A write that Rex leaves unanswered for long suggests a connection that died
+                            // without a word. A check replaces it in seconds, where the client's own wait
+                            // for quiet would take half a minute.
+                            val nudge = launch {
+                                delay(WRITE_CHECK_MS)
+                                host.client.check()
+                            }
+                            try {
+                                host.client.callBlock(sessionId, blockId, "write", buildJsonObject { put("data", part) })
+                            } finally {
+                                nudge.cancel()
+                            }
+                        }
                     }
                     // The rest of a paste without the part before it would be garbled. A write that went
                     // out and got no answer may have reached the pane, so it counts as dropped only when
@@ -423,6 +437,9 @@ class PaneInput(
 
 /** Room in a request for everything but the written text: the envelope, the method and the IDs. */
 private const val REQUEST_MARGIN = 4096
+
+/** How long a write waits for its answer before [PaneInput] checks the connection. */
+private const val WRITE_CHECK_MS = 2_000L
 
 /**
  * Splits [text] into parts whose JSON string form takes at most [maxBytes] bytes of UTF-8, so a

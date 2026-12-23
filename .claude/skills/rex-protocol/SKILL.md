@@ -121,8 +121,10 @@ connected Rex cannot do.
 - `RexClient.check()`: a connection that is up must answer `server.whoami`, or send any other
   message, within 5 seconds, or it is dropped without a close frame and opened again at once, so
   it resumes. A network that went away without a word leaves a connection that looks open. Rax
-  checks when the app comes to the foreground, when the network changes, on Retry, and on pull to
-  refresh (`RexHost.refresh()`, which tries again at once when the connection is down). A check
+  checks when the app comes to the foreground, when the network changes, on Retry, on pull to
+  refresh (`RexHost.refresh()`, which tries again at once when the connection is down), and when
+  a `write` has had no answer for 2 s, so a dead connection under typing is replaced in about 7 s
+  instead of 30 s. A check
   that is under way is joined, so checks do not pile up.
 - The control connection also checks by itself each time it has heard nothing for 25 s, or 120 s
   while Rax runs only in the background, so OkHttp sends no pings on it: OkHttp's ping interval
@@ -206,7 +208,9 @@ the desktop gets its own size back.
 ## Input
 
 - Keys and text go through the pane's `write` method as a UTF-8 string, one call in flight, with
-  whatever was typed meanwhile joined into the next call. A call larger than the welcome's
+  whatever was typed meanwhile joined into the next call. Rex runs `write`s concurrently: on the
+  isolated server, 400 writes with 4 in flight arrived with 21 pairs swapped, so they cannot be
+  pipelined. A call larger than the welcome's
   `max_message_bytes` would close the connection, so a large paste goes out in parts, in order.
 - Writes, sizes and colours wait until the connection has attached the session
   (`HostState.canCall`). Before that, Rex refuses calls that name the session with `conflict`.
