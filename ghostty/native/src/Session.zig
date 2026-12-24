@@ -289,7 +289,7 @@ pub fn stepHistory(self: *Session) void {
     // not copied each time the buffer grows. Its room goes once the decoder has it.
     const keep = @max(history.pending.items.len, need);
     if (history.pending.capacity > 2 * keep + 1024 * 1024) {
-        history.pending.shrinkAndFree(self.alloc, keep);
+        history.pending.shrinkAndFree(self.alloc, history.pending.items.len);
     }
     history.pending.ensureTotalCapacityPrecise(self.alloc, keep) catch {};
 }

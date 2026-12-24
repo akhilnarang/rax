@@ -40,10 +40,11 @@ shows one pane at a time and can switch panes. A wide screen shows every pane of
    width, and it does: its size changes only where the stream says, after the snapshot. A
    snapshot without READY before FINISH comes whole and goes to `restore`. A head larger than
    128 MiB, or a snapshot whose version Rax cannot read, is skipped to its end without being kept,
-   and none of its bytes reach the emulator. `Started` then comes at its end, with no snapshot. `restoreReady` returns null when `:ghostty` cannot read Rex's snapshot
-   format (see `terminal-rendering`). Rax then asks Rex
-   for the pane's `size` and for the screen as escape sequences: the pane's `format` method with
-   `format: vt` and the `extra_*` flags except the palette, which comes from the phone's theme.
+   and none of its bytes reach the emulator. `Started` then comes at its end, with no snapshot.
+   `restoreReady` returns null when `:ghostty` cannot read Rex's snapshot format (see
+   `terminal-rendering`). Rax then asks Rex for the pane's `size` and for the screen as escape
+   sequences: the pane's `format` method with `format: vt` and the `extra_*` flags except the
+   palette, which comes from the phone's theme.
    A long screen comes in parts, read with `blob_read`. Rax reads the size again after the
    screen, and reads the screen again if the pane was resized in between. Rax makes the emulator
    at Rex's size, so the rows and the cursor land where they were, and feeds it the screen before
@@ -165,15 +166,18 @@ switch usually does, shows a blank terminal for a moment and no spinner that fla
 ## Switching panes
 
 A screen keeps up to 4 panes open (`openPanes`): the ones it shows, then the panes shown last. A
-pane that is open but not shown keeps the stream and emulator it has, so switching back to it shows
-it at once, with no new snapshot, as Rex.app's own windows do. It starts no stream, also after the
-screen was out of sight, so it takes no bandwidth from the shown pane while that one loads. Only
-the shown panes count for the alerts. A pane the user switched away from stays owned for 5 s
-(`PaneOwnership.releaseSoon`), and is released then: a release and a take each change its columns, and
-its emulator rewraps the whole scrollback each time, so a quick switch back changes no size. Screens
-that leave or go out of sight release at once. A pane that is not shown keeps Rex's size
-until it shows and the view sends the phone's. A new snapshot is still needed after the screen
-closes, and after it was out of sight for 30 s, when every open pane's stream ends.
+pane that is open but not shown keeps its emulator and its live stream, so switching back to it
+shows it at once, with no new snapshot, as Rex.app's own windows do. Only the shown panes take a
+snapshot, so the pane the user looks at gets the bandwidth. The stream of a pane that is not shown
+resumes after a dropped connection, but it ends when it still loads its screen or scrollback, or
+when Rex cannot resume it (`TerminalStream.Event.Stopped`). The pane then keeps its last screen, and
+a new stream opens when it shows. Only the shown panes count for the alerts. A pane the user switched
+away from stays owned for 5 s (`PaneOwnership.releaseSoon`), and is released then: a release and a
+take each change its columns, and its emulator rewraps the whole scrollback each time, so a quick
+switch back changes no size. Screens that leave or go out of sight release at once. A pane that is
+not shown and was released keeps Rex's size until it shows and the view sends the phone's. A new
+snapshot is also needed after the screen closes, and after it was out of sight for 30 s, when every
+open pane's stream ends.
 
 The terminal area draws only the shown pane, so the old pane's screen never shows while the new
 one loads. When the shown pane closes (status `Closed`), the ViewModel moves to

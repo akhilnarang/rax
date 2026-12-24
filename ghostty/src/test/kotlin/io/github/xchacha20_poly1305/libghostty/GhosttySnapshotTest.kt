@@ -152,6 +152,23 @@ class GhosttySnapshotTest {
     }
 
     @Test
+    fun takesLargeImagesBeforeTheScrollback() {
+        // Pixels of an image the terminal does not have are read and dropped. The buffer grows to hold several of
+        // them, and must give that room back without losing the start of the page that is arriving.
+        val pixels = 2 * 1024 * 1024
+        val image = record(9, littleEndian(ByteArray(18 + pixels)).putShort(0).putInt(7).putInt(1).putLong(pixels.toLong()).array())
+        val (session, history) = restoredAtReady()
+        try {
+            val rest = List(6) { image }.reduce(ByteArray::plus) + history
+            for (at in rest.indices step 16 * 1024) session.feedHistory(rest, at, minOf(16 * 1024, rest.size - at))
+            assertEquals(GhosttyVt.HISTORY_COMPLETE, session.historyState)
+            assertEquals(2800, historyLines(session))
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
     fun stopsAtARecordLargerThanAnySnapshot() {
         // The parser hands on the header of a record larger than it takes, such as one image of 128 MiB, and no more.
         val (session) = restoredAtReady()
