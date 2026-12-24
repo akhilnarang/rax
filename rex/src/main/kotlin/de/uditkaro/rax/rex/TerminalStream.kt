@@ -354,8 +354,10 @@ class PaneInput(
                         coroutineScope {
                             // A write that Rex leaves unanswered for long suggests a connection that died
                             // without a word. A check replaces it in seconds, where the client's own wait
-                            // for quiet would take half a minute.
+                            // for quiet would take half a minute. A large paste can take longer than that to
+                            // go out on a slow network, and a check would wait behind it.
                             val nudge = launch {
+                                if (part.length > TYPED_CHARS) return@launch
                                 delay(WRITE_CHECK_MS)
                                 host.client.check()
                             }
@@ -440,6 +442,9 @@ private const val REQUEST_MARGIN = 4096
 
 /** How long a write waits for its answer before [PaneInput] checks the connection. */
 private const val WRITE_CHECK_MS = 2_000L
+
+/** The longest write that is small enough to go out at once on any network, as typing is. */
+private const val TYPED_CHARS = 4096
 
 /**
  * Splits [text] into parts whose JSON string form takes at most [maxBytes] bytes of UTF-8, so a

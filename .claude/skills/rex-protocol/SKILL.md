@@ -123,8 +123,8 @@ connected Rex cannot do.
   it resumes. A network that went away without a word leaves a connection that looks open. Rax
   checks when the app comes to the foreground, when the network changes, on Retry, on pull to
   refresh (`RexHost.refresh()`, which tries again at once when the connection is down), and when
-  a `write` has had no answer for 2 s, so a dead connection under typing is replaced in about 7 s
-  instead of 30 s. A check
+  a `write` of up to 4096 characters has had no answer for 2 s, so a dead connection under typing is
+  replaced in about 7 s instead of 30 s. A larger write can need longer than that to go out. A check
   that is under way is joined, so checks do not pile up.
 - The control connection also checks by itself each time it has heard nothing for 25 s, or 120 s
   while Rax runs only in the background, so OkHttp sends no pings on it: OkHttp's ping interval

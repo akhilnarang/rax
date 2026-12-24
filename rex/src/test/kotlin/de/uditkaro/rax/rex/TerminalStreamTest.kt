@@ -261,6 +261,19 @@ class TerminalStreamTest {
     }
 
     @Test
+    fun aLargePasteThatTakesLongIsNotChecked() {
+        val writes = AtomicInteger()
+        // The paste is still on its way, so nothing is answered yet.
+        rex.onRequest = { _, r -> (r.method == "$TERMINAL.write").also { if (it) writes.incrementAndGet() } }
+        host.start()
+        runBlocking { withTimeout(10_000) { host.state.first { it.ready } } }
+        PaneInput(host, "session:1", "block:a", scope).send(ByteArray(50_000) { 'x'.code.toByte() })
+        waitUntil("write") { writes.get() == 1 }
+        Thread.sleep(3_000)
+        assertEquals(0, rex.requests.count { it == "server.whoami" })
+    }
+
+    @Test
     fun aStreamThatRexAcceptsAndDropsWaitsLongerEachTime() {
         val opened = CopyOnWriteArrayList<Long>()
         rex.onData = { data ->
