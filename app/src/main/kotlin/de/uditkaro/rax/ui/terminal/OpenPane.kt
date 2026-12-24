@@ -57,8 +57,9 @@ private const val MAX_ROWS = 1024
 /**
  * One pane that a screen has open: its stream goes to a terminal emulator, and the user's keys go to Rex. While the
  * pane is [shown] and the screen is visible, Rax owns it and sets its size. A pane that is open but not shown keeps
- * the stream it has, so it shows at once when the user comes back to it, but starts none, so it takes no bandwidth
- * from the shown one. Its methods are for the main thread.
+ * a stream that is live, so it shows at once when the user comes back to it. It takes no snapshot, which would slow
+ * down the shown pane: a stream that still loads or cannot resume ends, and a new one opens when the pane shows. Its
+ * methods are for the main thread.
  *
  * Input that is still going out when the pane closes uses [screenScope]. [startGrid] gives the size a new emulator
  * starts at while the pane has sent no size of its own, and [onGrid] gets each size the pane sends.
@@ -72,7 +73,7 @@ class OpenPane internal constructor(
     link: StateFlow<Link?>,
     private val ownership: PaneOwnership,
     private var visible: Boolean,
-    private var shown: Boolean,
+    @Volatile private var shown: Boolean,
     @Volatile private var theme: PaneTheme?,
     private val startGrid: () -> PaneSize?,
     private val onGrid: (PaneSize) -> Unit,
@@ -176,7 +177,7 @@ class OpenPane internal constructor(
         val feed = Feed(paneInput)
         streamJob = scope.launch(terminalThread) {
             try {
-                TerminalStream(rex, sessionId, blockId).events().collect { e -> onStreamEvent(e, feed) }
+                TerminalStream(rex, sessionId, blockId, mayOpen = { shown }).events().collect { e -> onStreamEvent(e, feed) }
             } finally {
                 withContext(NonCancellable) { drop(feed) }
             }
@@ -204,6 +205,15 @@ class OpenPane internal constructor(
         if (e !is TerminalStream.Event.Interrupted && e !is TerminalStream.Event.Closed) {
             lastProgress = SystemClock.elapsedRealtime()
         }
+        // Only a shown pane takes a snapshot. The stream of one the user left ends, and opens again when the pane shows.
+        if (!shown && (e is TerminalStream.Event.Loading || e is TerminalStream.Event.Started || e is TerminalStream.Event.History)) {
+            withContext(Dispatchers.Main) {
+                if (!shown) {
+                    paused = true
+                    streamJob?.cancel()
+                }
+            }
+        }
         when (e) {
             is TerminalStream.Event.Loading -> loaded.value = e.bytes
             is TerminalStream.Event.Started -> show(e.snapshot, feed)
@@ -230,6 +240,8 @@ class OpenPane internal constructor(
                 scope.launch(Dispatchers.Main) { take() }
             }
             TerminalStream.Event.Closed -> _status.value = PaneStatus.Closed
+            // Opens a new stream now if the pane shows again already, and otherwise once it does.
+            TerminalStream.Event.Stopped -> withContext(Dispatchers.Main) { start(restart = true) }
         }
     }
 
@@ -373,9 +385,9 @@ class OpenPane internal constructor(
         override fun close() = Unit
     }
 
-    /** Opens the stream again if it is not live. */
+    /** Opens the shown pane's stream again if it is not live. */
     fun retry() {
-        if (_status.value != PaneStatus.Live) start(restart = true)
+        if (shown && _status.value != PaneStatus.Live) start(restart = true)
     }
 
     /** Asks for the pane back from the device that took it. */

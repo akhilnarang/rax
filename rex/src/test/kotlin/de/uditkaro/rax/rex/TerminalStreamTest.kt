@@ -5,6 +5,7 @@ import java.nio.ByteOrder
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +14,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -77,6 +79,24 @@ class TerminalStreamTest {
         assertEquals("a new stream starts with HELLO", 0x01.toByte(), second.first.poll(10, TimeUnit.SECONDS)!![0])
         waitUntil("two streams") { events.count { it is TerminalStream.Event.Started } == 2 }
         assertEquals(2, rex.requests.count { it == "data.connect" })
+    }
+
+    @Test
+    fun aStreamThatMayNotOpenAgainStops() {
+        val mayOpen = AtomicBoolean(true)
+        rex.onData = { data ->
+            data.welcome(nonce = 5)
+            data.send("screen".toByteArray())
+            mayOpen.set(false)
+            data.ws.close(1013, "data reconnect required")
+        }
+        host.start()
+        val events = runBlocking {
+            withTimeout(10_000) { TerminalStream(host, "session:1", "block:a", mayOpen::get).events().toList() }
+        }
+        assertEquals(TerminalStream.Event.Stopped, events.last())
+        assertEquals(1, events.count { it is TerminalStream.Event.Started })
+        assertEquals(1, rex.requests.count { it == "data.connect" })
     }
 
     @Test

@@ -32,12 +32,13 @@ import okio.ByteString.Companion.toByteString
  * To connect, it gets a ticket on the control connection, opens `/api/data` and does the
  * HELLO/WELCOME handshake. If the connection drops and Rex still has the stream, the stream
  * continues where it stopped. If Rex no longer has it, Rax opens a new stream, and that stream
- * starts with a new snapshot.
+ * starts with a new snapshot, unless [mayOpen] is false then: the flow ends with [Event.Stopped].
  */
 class TerminalStream(
     private val host: RexHost,
     val sessionId: String,
     val blockId: String,
+    private val mayOpen: () -> Boolean = { true },
 ) {
     sealed interface Event {
         /** The snapshot is still arriving; [bytes] have come so far. */
@@ -63,6 +64,8 @@ class TerminalStream(
         data object Resumed : Event
         /** The pane closed. Nothing more will come. */
         data object Closed : Event
+        /** Rex no longer has the stream, and [mayOpen] allows no new one now. Nothing more will come. */
+        data object Stopped : Event
     }
 
     private class Handshake(val token: ByteArray, val nonce: Long)
@@ -78,6 +81,10 @@ class TerminalStream(
 
         while (isActive) {
             if (resume != null) host.client.state.first { it is RexClient.State.Connected } else host.state.first { it.canConnectData() }
+            if (resume == null && !mayOpen()) {
+                send(Event.Stopped)
+                return@channelFlow
+            }
             val hello: ByteArray = if (resume != null) {
                 ByteBuffer.allocate(25).order(ByteOrder.LITTLE_ENDIAN)
                     .put(0x02).put(resume.token).putLong(received).array()
